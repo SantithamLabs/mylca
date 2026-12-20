@@ -1,0 +1,9 @@
+.env
+.idea
+.devenv*
+.direnv/
+devenv.local.nix
+devenv.local.yaml
+.DS_Store
+.vscode
+target/
