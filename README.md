@@ -27,6 +27,25 @@ The router returns `202` after committing a new delivery, `200` for duplicates o
 
 The router initializes its SQLite database before listening. The default path is `/var/lib/orchestrator/state.db`. Set `STATE_DB_PATH` to a file in an existing writable directory to override it, and reuse the same path across restarts to keep the state.
 
+## Verify webhook recovery and latency
+
+Use the `integration` build tag to run the HTTP integration tests and warm benchmark. They use signed fixtures, a loopback server, a temporary SQLite file and a buffered scheduler wake channel. They run without live credentials.
+
+```sh
+devenv shell -- go test -tags=integration ./...
+devenv shell -- go test -tags=integration -run '^$' -bench '^BenchmarkWebhookWarm$' -benchtime=100x -count=3 ./cmd/glue-router
+```
+
+The suite sends 12 concurrent copies of one assignment and expects one `202`, eleven `200` responses and one pending row. It restarts the router before consuming the wake, reads the normalized assignment and replays the delivery. It also checks signature and organization filtering, redelivery after a SQLite write failure, and PR invalidation and Worker cleanup identity at acknowledgement and after restart.
+
+The benchmark warms the connection with one accepted assignment, then times 100 sequential requests with distinct delivery IDs per run. Each must return `202` after the SQLite commit. Compare `max-ms` with the 100 ms warm target and check that `at-or-over-100ms` is zero. On an Apple M4 Pro running macOS, three local runs averaged 0.112–0.143 ms per request. The slowest of 300 requests took 0.329 ms.
+
+### Deployed cold wake (E10)
+
+1. Confirm the orchestrator Sprite is asleep. In an opted-in test repository, assign a fresh issue to the configured bot to trigger a signed delivery.
+2. In the organization webhook's recent deliveries, record the delivery ID, response status and elapsed time. Confirm the Sprite woke and GitHub received `202` within 10 seconds. Keep secrets and payloads out of the timing record.
+3. Trigger a fresh assignment while the router is awake and compare its acknowledgement time with the 100 ms warm target. Redeliver an accepted delivery and verify `200` with a single inbox row for that ID.
+
 ## Timing and limit overrides
 
 Omit an override to use its default. Integer settings take positive base-10 values. Duration settings use Go duration syntax such as `500ms`, `3m` or `720h`. `LEASE_RENEW_EVERY` must be shorter than `LEASE_TTL`.

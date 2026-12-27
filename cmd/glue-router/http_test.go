@@ -40,13 +40,19 @@ func testConfig() config.Config {
 
 func webhookRequest(id, body string) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, "/webhooks/github", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-GitHub-Delivery", id)
-	req.Header.Set("X-GitHub-Event", "issues")
+	req.Header = webhookHeaders(id, "issues", body)
+	return req
+}
+
+func webhookHeaders(id, eventType, body string) http.Header {
+	headers := make(http.Header)
+	headers.Set("Content-Type", "application/json")
+	headers.Set("X-GitHub-Delivery", id)
+	headers.Set("X-GitHub-Event", eventType)
 	mac := hmac.New(sha256.New, []byte(testConfig().GitHubWebhookSecret))
 	mac.Write([]byte(body))
-	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	return req
+	headers.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	return headers
 }
 
 func TestPublicRoutesAndFiltering(t *testing.T) {
