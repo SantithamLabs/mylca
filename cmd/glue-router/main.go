@@ -27,13 +27,10 @@ func run() error {
 	}
 	defer state.Close()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
+	schedulerWake := make(chan struct{}, 1)
 	server := &http.Server{
 		Addr:              ":8080",
-		Handler:           mux,
+		Handler:           newPublicHandler(cfg, state.RecordDelivery, schedulerWake, log.Default()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	return server.ListenAndServe()

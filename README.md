@@ -21,7 +21,9 @@ STATE_DB_PATH="$(mktemp -d)/state.db" \
   devenv shell -- go run ./cmd/glue-router
 ```
 
-`curl -i http://localhost:8080/healthz` returns `204` when the router is listening. Startup validates configuration locally. E01-05 adds `POST /webhooks/github`.
+`curl -i http://localhost:8080/healthz` returns `204` when the router is listening. Configure the organization webhook to send signed JSON deliveries to `POST /webhooks/github` on port 8080.
+
+The router returns `202` after committing a new delivery, `200` for duplicates or ignored events, and `401` for invalid signatures. A `503` indicates a storage failure. Redeliver the event after resolving the failure.
 
 The router initializes its SQLite database before listening. The default path is `/var/lib/orchestrator/state.db`. Set `STATE_DB_PATH` to a file in an existing writable directory to override it, and reuse the same path across restarts to keep the state.
 
