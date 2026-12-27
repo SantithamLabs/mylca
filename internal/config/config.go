@@ -1,0 +1,111 @@
+// Package config loads the shared settings for webhook intake and scheduling.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Config struct {
+	GitHubWebhookSecret string
+	GitHubOrgID         int64
+
+	IdleTimeoutMS         int64
+	LeaseTTL              time.Duration
+	LeaseRenewEvery       time.Duration
+	MaxConcurrentWorkers  int64
+	FlyMonthlyBudgetCents int64
+	TurnTimeout           time.Duration
+	ReviewCoalesceWindow  time.Duration
+	MaxCIFixAttempts      int64
+	InactiveWorkerTTL     time.Duration
+}
+
+// Load reads the environment and validates all settings before startup.
+func Load() (Config, error) {
+	return load(os.LookupEnv)
+}
+
+func load(lookupEnv func(string) (string, bool)) (Config, error) {
+	secret, _ := lookupEnv("GITHUB_WEBHOOK_SECRET")
+	if strings.TrimSpace(secret) == "" {
+		return Config{}, errors.New("GITHUB_WEBHOOK_SECRET is required")
+	}
+
+	orgIDValue, _ := lookupEnv("GITHUB_ORG_ID")
+	if orgIDValue == "" {
+		return Config{}, errors.New("GITHUB_ORG_ID is required")
+	}
+	orgID, err := positiveInteger("GITHUB_ORG_ID", orgIDValue)
+	if err != nil {
+		return Config{}, err
+	}
+
+	cfg := Config{
+		GitHubWebhookSecret:   secret,
+		GitHubOrgID:           orgID,
+		IdleTimeoutMS:         30_000,
+		LeaseTTL:              10 * time.Minute,
+		LeaseRenewEvery:       3 * time.Minute,
+		MaxConcurrentWorkers:  2,
+		FlyMonthlyBudgetCents: 1_800,
+		TurnTimeout:           20 * time.Minute,
+		ReviewCoalesceWindow:  5 * time.Second,
+		MaxCIFixAttempts:      3,
+		InactiveWorkerTTL:     30 * 24 * time.Hour,
+	}
+
+	for _, setting := range []struct {
+		name string
+		dest *int64
+	}{
+		{"IDLE_TIMEOUT_MS", &cfg.IdleTimeoutMS},
+		{"MAX_CONCURRENT_WORKERS", &cfg.MaxConcurrentWorkers},
+		{"FLY_MONTHLY_BUDGET_CENTS", &cfg.FlyMonthlyBudgetCents},
+		{"MAX_CI_FIX_ATTEMPTS", &cfg.MaxCIFixAttempts},
+	} {
+		if raw, ok := lookupEnv(setting.name); ok {
+			value, err := positiveInteger(setting.name, raw)
+			if err != nil {
+				return Config{}, err
+			}
+			*setting.dest = value
+		}
+	}
+
+	for _, setting := range []struct {
+		name string
+		dest *time.Duration
+	}{
+		{"LEASE_TTL", &cfg.LeaseTTL},
+		{"LEASE_RENEW_EVERY", &cfg.LeaseRenewEvery},
+		{"TURN_TIMEOUT", &cfg.TurnTimeout},
+		{"REVIEW_COALESCE_WINDOW", &cfg.ReviewCoalesceWindow},
+		{"INACTIVE_WORKER_TTL", &cfg.InactiveWorkerTTL},
+	} {
+		if raw, ok := lookupEnv(setting.name); ok {
+			value, err := time.ParseDuration(raw)
+			if err != nil || value <= 0 {
+				return Config{}, fmt.Errorf("%s must be a positive Go duration", setting.name)
+			}
+			*setting.dest = value
+		}
+	}
+
+	if cfg.LeaseRenewEvery >= cfg.LeaseTTL {
+		return Config{}, errors.New("LEASE_RENEW_EVERY must be shorter than LEASE_TTL")
+	}
+	return cfg, nil
+}
+
+func positiveInteger(name, raw string) (int64, error) {
+	value, err := strconv.ParseUint(raw, 10, 63)
+	if err != nil || value == 0 {
+		return 0, fmt.Errorf("%s must be a positive decimal integer", name)
+	}
+	return int64(value), nil
+}

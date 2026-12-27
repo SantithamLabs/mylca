@@ -1,0 +1,126 @@
+package config
+
+import (
+	"testing"
+	"time"
+)
+
+const testSecret = " local-test-secret "
+
+func TestLoadDefaults(t *testing.T) {
+	checkConfig(t, map[string]string{
+		"GITHUB_WEBHOOK_SECRET": testSecret,
+		"GITHUB_ORG_ID":         "12345678901",
+	}, Config{
+		GitHubWebhookSecret:   testSecret,
+		GitHubOrgID:           12_345_678_901,
+		IdleTimeoutMS:         30_000,
+		LeaseTTL:              10 * time.Minute,
+		LeaseRenewEvery:       3 * time.Minute,
+		MaxConcurrentWorkers:  2,
+		FlyMonthlyBudgetCents: 1_800,
+		TurnTimeout:           20 * time.Minute,
+		ReviewCoalesceWindow:  5 * time.Second,
+		MaxCIFixAttempts:      3,
+		InactiveWorkerTTL:     30 * 24 * time.Hour,
+	})
+}
+
+func TestLoadOverrides(t *testing.T) {
+	checkConfig(t, map[string]string{
+		"GITHUB_WEBHOOK_SECRET":    testSecret,
+		"GITHUB_ORG_ID":            "42",
+		"IDLE_TIMEOUT_MS":          "45000",
+		"LEASE_TTL":                "2m",
+		"LEASE_RENEW_EVERY":        "30s",
+		"MAX_CONCURRENT_WORKERS":   "4",
+		"FLY_MONTHLY_BUDGET_CENTS": "2500",
+		"TURN_TIMEOUT":             "12m30s",
+		"REVIEW_COALESCE_WINDOW":   "500ms",
+		"MAX_CI_FIX_ATTEMPTS":      "1",
+		"INACTIVE_WORKER_TTL":      "48h",
+	}, Config{
+		GitHubWebhookSecret:   testSecret,
+		GitHubOrgID:           42,
+		IdleTimeoutMS:         45_000,
+		LeaseTTL:              2 * time.Minute,
+		LeaseRenewEvery:       30 * time.Second,
+		MaxConcurrentWorkers:  4,
+		FlyMonthlyBudgetCents: 2_500,
+		TurnTimeout:           12*time.Minute + 30*time.Second,
+		ReviewCoalesceWindow:  500 * time.Millisecond,
+		MaxCIFixAttempts:      1,
+		InactiveWorkerTTL:     48 * time.Hour,
+	})
+}
+
+func TestLoadInvalid(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		key   string
+		value string
+		unset bool
+		want  string
+	}{
+		{name: "missing secret", key: "GITHUB_WEBHOOK_SECRET", unset: true, want: "GITHUB_WEBHOOK_SECRET is required"},
+		{name: "blank secret", key: "GITHUB_WEBHOOK_SECRET", value: " \t", want: "GITHUB_WEBHOOK_SECRET is required"},
+		{name: "missing org ID", key: "GITHUB_ORG_ID", unset: true, want: "GITHUB_ORG_ID is required"},
+		{name: "empty org ID", key: "GITHUB_ORG_ID", want: "GITHUB_ORG_ID is required"},
+		{name: "malformed org ID", key: "GITHUB_ORG_ID", value: testSecret, want: "GITHUB_ORG_ID must be a positive decimal integer"},
+		{name: "zero org ID", key: "GITHUB_ORG_ID", value: "0", want: "GITHUB_ORG_ID must be a positive decimal integer"},
+		{name: "negative org ID", key: "GITHUB_ORG_ID", value: "-7", want: "GITHUB_ORG_ID must be a positive decimal integer"},
+		{name: "overflowing org ID", key: "GITHUB_ORG_ID", value: "9223372036854775808", want: "GITHUB_ORG_ID must be a positive decimal integer"},
+		{name: "idle time with units", key: "IDLE_TIMEOUT_MS", value: "30s", want: "IDLE_TIMEOUT_MS must be a positive decimal integer"},
+		{name: "zero worker slots", key: "MAX_CONCURRENT_WORKERS", value: "0", want: "MAX_CONCURRENT_WORKERS must be a positive decimal integer"},
+		{name: "negative budget", key: "FLY_MONTHLY_BUDGET_CENTS", value: "-1", want: "FLY_MONTHLY_BUDGET_CENTS must be a positive decimal integer"},
+		{name: "empty override", key: "MAX_CI_FIX_ATTEMPTS", want: "MAX_CI_FIX_ATTEMPTS must be a positive decimal integer"},
+		{name: "negative lease TTL", key: "LEASE_TTL", value: "-5s", want: "LEASE_TTL must be a positive Go duration"},
+		{name: "zero renewal interval", key: "LEASE_RENEW_EVERY", value: "0s", want: "LEASE_RENEW_EVERY must be a positive Go duration"},
+		{name: "renewal at expiry", key: "LEASE_RENEW_EVERY", value: "10m", want: "LEASE_RENEW_EVERY must be shorter than LEASE_TTL"},
+		{name: "renewal after expiry", key: "LEASE_TTL", value: "2m", want: "LEASE_RENEW_EVERY must be shorter than LEASE_TTL"},
+		{name: "malformed turn deadline", key: "TURN_TIMEOUT", value: testSecret, want: "TURN_TIMEOUT must be a positive Go duration"},
+		{name: "zero coalesce window", key: "REVIEW_COALESCE_WINDOW", value: "0s", want: "REVIEW_COALESCE_WINDOW must be a positive Go duration"},
+		{name: "overflowing inactivity threshold", key: "INACTIVE_WORKER_TTL", value: "9000000h", want: "INACTIVE_WORKER_TTL must be a positive Go duration"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			env := map[string]string{
+				"GITHUB_WEBHOOK_SECRET": testSecret,
+				"GITHUB_ORG_ID":         "42",
+			}
+			if test.unset {
+				delete(env, test.key)
+			} else {
+				env[test.key] = test.value
+			}
+
+			cfg, err := load(func(key string) (string, bool) {
+				value, ok := env[key]
+				return value, ok
+			})
+			if err == nil || err.Error() != test.want {
+				t.Errorf("load error = %v, want %q", err, test.want)
+			}
+			if cfg != (Config{}) {
+				t.Error("load returned a partial configuration")
+			}
+		})
+	}
+}
+
+func checkConfig(t *testing.T, env map[string]string, want Config) {
+	t.Helper()
+	got, err := load(func(key string) (string, bool) {
+		value, ok := env[key]
+		return value, ok
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GitHubWebhookSecret != want.GitHubWebhookSecret {
+		t.Error("the webhook secret was not preserved")
+	}
+	got.GitHubWebhookSecret, want.GitHubWebhookSecret = "", ""
+	if got != want {
+		t.Errorf("load = %+v, want %+v", got, want)
+	}
+}
