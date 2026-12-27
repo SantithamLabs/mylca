@@ -4,12 +4,20 @@
 
 ## Run the router locally
 
-The router reads its configuration from the process environment. The example uses a sample organization ID and a disposable value for local testing. For a deployment, set `GITHUB_ORG_ID` to the numeric ID of your GitHub organization and inject `GITHUB_WEBHOOK_SECRET` from your secret store.
+The router requires three environment variables.
+
+| Variable | Value |
+| --- | --- |
+| `GITHUB_BOT_LOGIN` | GitHub username of this deployment's bot account, without the leading `@`. Sender and mention matching is case-insensitive. |
+| `GITHUB_ORG_ID` | Numeric ID of your GitHub organization. |
+| `GITHUB_WEBHOOK_SECRET` | Organization webhook secret, supplied by your secret store. |
+
+This local example uses a disposable secret and recognizes mentions of `@dev-helper`.
 
 ```sh
 devenv shell -- go test ./...
 STATE_DB_PATH="$(mktemp -d)/state.db" \
-  GITHUB_ORG_ID=12345678 GITHUB_WEBHOOK_SECRET=local-dev-only \
+  GITHUB_BOT_LOGIN=dev-helper GITHUB_ORG_ID=12345678 GITHUB_WEBHOOK_SECRET=local-dev-only \
   devenv shell -- go run ./cmd/glue-router
 ```
 

@@ -11,9 +11,11 @@ func TestLoadDefaults(t *testing.T) {
 	checkConfig(t, map[string]string{
 		"GITHUB_WEBHOOK_SECRET": testSecret,
 		"GITHUB_ORG_ID":         "12345678901",
+		"GITHUB_BOT_LOGIN":      "Team-Agent7",
 	}, Config{
 		GitHubWebhookSecret:   testSecret,
 		GitHubOrgID:           12_345_678_901,
+		GitHubBotLogin:        "Team-Agent7",
 		StateDBPath:           "/var/lib/orchestrator/state.db",
 		IdleTimeoutMS:         30_000,
 		LeaseTTL:              10 * time.Minute,
@@ -31,6 +33,7 @@ func TestLoadOverrides(t *testing.T) {
 	checkConfig(t, map[string]string{
 		"GITHUB_WEBHOOK_SECRET":    testSecret,
 		"GITHUB_ORG_ID":            "42",
+		"GITHUB_BOT_LOGIN":         "codehelper",
 		"STATE_DB_PATH":            "tmp/local router/state.db",
 		"IDLE_TIMEOUT_MS":          "45000",
 		"LEASE_TTL":                "2m",
@@ -44,6 +47,7 @@ func TestLoadOverrides(t *testing.T) {
 	}, Config{
 		GitHubWebhookSecret:   testSecret,
 		GitHubOrgID:           42,
+		GitHubBotLogin:        "codehelper",
 		StateDBPath:           "tmp/local router/state.db",
 		IdleTimeoutMS:         45_000,
 		LeaseTTL:              2 * time.Minute,
@@ -73,6 +77,10 @@ func TestLoadInvalid(t *testing.T) {
 		{name: "zero org ID", key: "GITHUB_ORG_ID", value: "0", want: "GITHUB_ORG_ID must be a positive decimal integer"},
 		{name: "negative org ID", key: "GITHUB_ORG_ID", value: "-7", want: "GITHUB_ORG_ID must be a positive decimal integer"},
 		{name: "overflowing org ID", key: "GITHUB_ORG_ID", value: "9223372036854775808", want: "GITHUB_ORG_ID must be a positive decimal integer"},
+		{name: "missing bot login", key: "GITHUB_BOT_LOGIN", unset: true, want: "GITHUB_BOT_LOGIN is required"},
+		{name: "blank bot login", key: "GITHUB_BOT_LOGIN", value: "  ", want: "GITHUB_BOT_LOGIN is required"},
+		{name: "bot mention", key: "GITHUB_BOT_LOGIN", value: "@codehelper", want: "GITHUB_BOT_LOGIN must be a GitHub username without @"},
+		{name: "repository path", key: "GITHUB_BOT_LOGIN", value: "org/repo", want: "GITHUB_BOT_LOGIN must be a GitHub username without @"},
 		{name: "blank database path", key: "STATE_DB_PATH", value: " ", want: "STATE_DB_PATH must be a file path"},
 		{name: "idle time with units", key: "IDLE_TIMEOUT_MS", value: "30s", want: "IDLE_TIMEOUT_MS must be a positive decimal integer"},
 		{name: "zero worker slots", key: "MAX_CONCURRENT_WORKERS", value: "0", want: "MAX_CONCURRENT_WORKERS must be a positive decimal integer"},
@@ -90,6 +98,7 @@ func TestLoadInvalid(t *testing.T) {
 			env := map[string]string{
 				"GITHUB_WEBHOOK_SECRET": testSecret,
 				"GITHUB_ORG_ID":         "42",
+				"GITHUB_BOT_LOGIN":      "codehelper",
 			}
 			if test.unset {
 				delete(env, test.key)

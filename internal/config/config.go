@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 type Config struct {
 	GitHubWebhookSecret string
 	GitHubOrgID         int64
+	GitHubBotLogin      string
 	StateDBPath         string
 
 	IdleTimeoutMS         int64
@@ -25,6 +27,8 @@ type Config struct {
 	MaxCIFixAttempts      int64
 	InactiveWorkerTTL     time.Duration
 }
+
+var botLoginPattern = regexp.MustCompile(`^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$`)
 
 // Load reads the environment and validates all settings before startup.
 func Load() (Config, error) {
@@ -46,9 +50,18 @@ func load(lookupEnv func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	botLogin, _ := lookupEnv("GITHUB_BOT_LOGIN")
+	if strings.TrimSpace(botLogin) == "" {
+		return Config{}, errors.New("GITHUB_BOT_LOGIN is required")
+	}
+	if len(botLogin) > 39 || !botLoginPattern.MatchString(botLogin) {
+		return Config{}, errors.New("GITHUB_BOT_LOGIN must be a GitHub username without @")
+	}
+
 	cfg := Config{
 		GitHubWebhookSecret:   secret,
 		GitHubOrgID:           orgID,
+		GitHubBotLogin:        botLogin,
 		StateDBPath:           "/var/lib/orchestrator/state.db",
 		IdleTimeoutMS:         30_000,
 		LeaseTTL:              10 * time.Minute,
