@@ -8,11 +8,14 @@ The router reads its configuration from the process environment. The example use
 
 ```sh
 devenv shell -- go test ./...
-GITHUB_ORG_ID=12345678 GITHUB_WEBHOOK_SECRET=local-dev-only \
+STATE_DB_PATH="$(mktemp -d)/state.db" \
+  GITHUB_ORG_ID=12345678 GITHUB_WEBHOOK_SECRET=local-dev-only \
   devenv shell -- go run ./cmd/glue-router
 ```
 
 `curl -i http://localhost:8080/healthz` returns `204` when the router is listening. Startup validates configuration locally. E01-05 adds `POST /webhooks/github`.
+
+The router initializes its SQLite database before listening. The default path is `/var/lib/orchestrator/state.db`. Set `STATE_DB_PATH` to a file in an existing writable directory to override it, and reuse the same path across restarts to keep the state.
 
 ## Timing and limit overrides
 

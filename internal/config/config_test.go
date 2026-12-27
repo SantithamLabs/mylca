@@ -14,6 +14,7 @@ func TestLoadDefaults(t *testing.T) {
 	}, Config{
 		GitHubWebhookSecret:   testSecret,
 		GitHubOrgID:           12_345_678_901,
+		StateDBPath:           "/var/lib/orchestrator/state.db",
 		IdleTimeoutMS:         30_000,
 		LeaseTTL:              10 * time.Minute,
 		LeaseRenewEvery:       3 * time.Minute,
@@ -30,6 +31,7 @@ func TestLoadOverrides(t *testing.T) {
 	checkConfig(t, map[string]string{
 		"GITHUB_WEBHOOK_SECRET":    testSecret,
 		"GITHUB_ORG_ID":            "42",
+		"STATE_DB_PATH":            "tmp/local router/state.db",
 		"IDLE_TIMEOUT_MS":          "45000",
 		"LEASE_TTL":                "2m",
 		"LEASE_RENEW_EVERY":        "30s",
@@ -42,6 +44,7 @@ func TestLoadOverrides(t *testing.T) {
 	}, Config{
 		GitHubWebhookSecret:   testSecret,
 		GitHubOrgID:           42,
+		StateDBPath:           "tmp/local router/state.db",
 		IdleTimeoutMS:         45_000,
 		LeaseTTL:              2 * time.Minute,
 		LeaseRenewEvery:       30 * time.Second,
@@ -70,6 +73,7 @@ func TestLoadInvalid(t *testing.T) {
 		{name: "zero org ID", key: "GITHUB_ORG_ID", value: "0", want: "GITHUB_ORG_ID must be a positive decimal integer"},
 		{name: "negative org ID", key: "GITHUB_ORG_ID", value: "-7", want: "GITHUB_ORG_ID must be a positive decimal integer"},
 		{name: "overflowing org ID", key: "GITHUB_ORG_ID", value: "9223372036854775808", want: "GITHUB_ORG_ID must be a positive decimal integer"},
+		{name: "blank database path", key: "STATE_DB_PATH", value: " ", want: "STATE_DB_PATH must be a file path"},
 		{name: "idle time with units", key: "IDLE_TIMEOUT_MS", value: "30s", want: "IDLE_TIMEOUT_MS must be a positive decimal integer"},
 		{name: "zero worker slots", key: "MAX_CONCURRENT_WORKERS", value: "0", want: "MAX_CONCURRENT_WORKERS must be a positive decimal integer"},
 		{name: "negative budget", key: "FLY_MONTHLY_BUDGET_CENTS", value: "-1", want: "FLY_MONTHLY_BUDGET_CENTS must be a positive decimal integer"},

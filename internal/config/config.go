@@ -13,6 +13,7 @@ import (
 type Config struct {
 	GitHubWebhookSecret string
 	GitHubOrgID         int64
+	StateDBPath         string
 
 	IdleTimeoutMS         int64
 	LeaseTTL              time.Duration
@@ -48,6 +49,7 @@ func load(lookupEnv func(string) (string, bool)) (Config, error) {
 	cfg := Config{
 		GitHubWebhookSecret:   secret,
 		GitHubOrgID:           orgID,
+		StateDBPath:           "/var/lib/orchestrator/state.db",
 		IdleTimeoutMS:         30_000,
 		LeaseTTL:              10 * time.Minute,
 		LeaseRenewEvery:       3 * time.Minute,
@@ -57,6 +59,12 @@ func load(lookupEnv func(string) (string, bool)) (Config, error) {
 		ReviewCoalesceWindow:  5 * time.Second,
 		MaxCIFixAttempts:      3,
 		InactiveWorkerTTL:     30 * 24 * time.Hour,
+	}
+	if path, ok := lookupEnv("STATE_DB_PATH"); ok {
+		if strings.TrimSpace(path) == "" {
+			return Config{}, errors.New("STATE_DB_PATH must be a file path")
+		}
+		cfg.StateDBPath = path
 	}
 
 	for _, setting := range []struct {

@@ -1,0 +1,92 @@
+// Package store manages the orchestrator's durable SQLite state.
+package store
+
+import (
+	"context"
+	"database/sql"
+	_ "embed"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"time"
+
+	"github.com/google/uuid"
+	_ "modernc.org/sqlite"
+)
+
+//go:embed schema.sql
+var schema string
+
+type Store struct {
+	db *sql.DB
+}
+
+// Open initializes the database at path. The parent directory must exist.
+func Open(ctx context.Context, path string) (*Store, error) {
+	if path == "" {
+		return nil, errors.New("state database path is required")
+	}
+	file, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve state database path: %w", err)
+	}
+
+	// The driver applies these settings to every new connection in the pool.
+	dsn := url.URL{
+		Scheme:   "file",
+		Path:     filepath.ToSlash(file),
+		RawQuery: "_busy_timeout=5000&_foreign_keys=on",
+	}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, fmt.Errorf("open state database: %w", err)
+	}
+	if err := initialize(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func initialize(ctx context.Context, db *sql.DB) error {
+	// WAL is persistent for the database and must be set outside a transaction.
+	var journalMode string
+	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode = WAL").Scan(&journalMode); err != nil {
+		return fmt.Errorf("enable WAL for state database: %w", err)
+	}
+	if journalMode != "wal" {
+		return fmt.Errorf("enable WAL for state database: got journal mode %q", journalMode)
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin state schema initialization: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, schema); err != nil {
+		return fmt.Errorf("initialize state schema: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit state schema: %w", err)
+	}
+	return nil
+}
+
+// newID generates the text primary key for a task or turn. Inbox rows use the delivery ID.
+func newID() (string, error) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return "", err
+	}
+	return id.String(), nil
+}
+
+// timestamp uses fixed-width fractional seconds so SQLite text order is chronological.
+func timestamp(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
+}
