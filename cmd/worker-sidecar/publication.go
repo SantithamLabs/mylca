@@ -77,7 +77,9 @@ func (p githubPublisher) plan(ctx context.Context, turn dispatch, progress turnP
 			return plan, github.Denied("missing blocked reason")
 		}
 		plan.Reason = a.Reason
-	case "CODE/NO_CHANGES":
+	case "REVIEW/COMMENT", "REVIEW/REQUEST_CHANGES":
+		plan.Commit = progress.InputHeadSHA
+	case "REPLY/REPLIED", "CODE/NO_CHANGES":
 	default:
 		return plan, github.Denied("invalid publication outcome")
 	}
@@ -87,6 +89,8 @@ func (p githubPublisher) plan(ctx context.Context, turn dispatch, progress turnP
 func (plan publication) result(turn dispatch, id int64) (json.RawMessage, error) {
 	res := turnResult{TurnID: turn.TurnID, Mode: turn.Mode, Status: resultStatusCompleted, Outcome: plan.Outcome, PRNumber: turn.Event.PRNumber, Reason: plan.Reason}
 	switch plan.Outcome {
+	case "COMMENT", "REQUEST_CHANGES":
+		res.ReviewID = id
 	case "PUSHED":
 		res.PRNumber = int(id)
 		res.PushedSHA = plan.Commit
