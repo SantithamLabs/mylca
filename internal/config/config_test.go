@@ -143,3 +143,70 @@ func checkConfig(t *testing.T, env map[string]string, want Config) {
 		t.Errorf("load = %+v, want %+v", got, want)
 	}
 }
+
+func TestLoadWorker(t *testing.T) {
+	lookup := func(env map[string]string) func(string) (string, bool) {
+		return func(key string) (string, bool) {
+			value, ok := env[key]
+			return value, ok
+		}
+	}
+
+	got, err := loadWorker(lookup(map[string]string{
+		"GITHUB_BOT_LOGIN":      "Team-Agent7",
+		"GITHUB_WEBHOOK_SECRET": testSecret,
+		"GITHUB_TOKEN":          "ghp_secret",
+		"SPRITES_API_TOKEN":     "sprites_secret",
+		"FLY_API_TOKEN":         "fly_secret",
+		"OPENAI_API_KEY":        "sk-secret",
+		"GEMINI_API_KEY":        "gemini-secret",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMinimal := Worker{GitHubBotLogin: "Team-Agent7"}
+	if got != wantMinimal {
+		t.Errorf("minimal loadWorker = %+v, want %+v", got, wantMinimal)
+	}
+
+	got, err = loadWorker(lookup(map[string]string{
+		"GITHUB_BOT_LOGIN":        "codehelper",
+		"GITHUB_ORG_ID":           "42",
+		"GITHUB_API_CONNECTOR_ID": " oauth-bot ",
+		"GITHUB_GIT_CONNECTOR_ID": "\tgit-bot\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFull := Worker{
+		GitHubBotLogin:       "codehelper",
+		GitHubOrgID:          42,
+		GitHubAPIConnectorID: "oauth-bot",
+		GitHubGitConnectorID: "git-bot",
+	}
+	if got != wantFull {
+		t.Errorf("full loadWorker = %+v, want %+v", got, wantFull)
+	}
+
+	for _, test := range []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{name: "missing bot login", env: map[string]string{}, want: "GITHUB_BOT_LOGIN is required"},
+		{name: "blank bot login", env: map[string]string{"GITHUB_BOT_LOGIN": "  "}, want: "GITHUB_BOT_LOGIN is required"},
+		{name: "bot mention", env: map[string]string{"GITHUB_BOT_LOGIN": "@codehelper"}, want: "GITHUB_BOT_LOGIN must be a GitHub username without @"},
+		{name: "zero org ID", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "GITHUB_ORG_ID": "0"}, want: "GITHUB_ORG_ID must be a positive decimal integer"},
+		{name: "malformed org ID", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "GITHUB_ORG_ID": "org"}, want: "GITHUB_ORG_ID must be a positive decimal integer"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg, err := loadWorker(lookup(test.env))
+			if err == nil || err.Error() != test.want {
+				t.Errorf("loadWorker error = %v, want %q", err, test.want)
+			}
+			if cfg != (Worker{}) {
+				t.Error("loadWorker returned a partial configuration")
+			}
+		})
+	}
+}

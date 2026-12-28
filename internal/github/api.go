@@ -31,18 +31,60 @@ func Connect(ctx context.Context, gateway connectors.Gateway, cfg config.Config)
 	if err != nil {
 		return nil, err
 	}
+	return verifyBot(ctx, gateway, base, cfg.GitHubBotLogin, cfg.GitHubOrgID)
+}
+
+// WorkerAccess is scoped to one turn. GitBaseURL is empty for API-only work.
+type WorkerAccess struct {
+	API        *API   `json:"-"`
+	GitBaseURL string `json:"-"`
+}
+
+func ConnectWorker(ctx context.Context, gateway connectors.Gateway, cfg config.Worker, needsGit bool) (*WorkerAccess, error) {
+	if strings.TrimSpace(cfg.GitHubBotLogin) == "" {
+		return nil, errors.New("missing GitHub bot login")
+	}
+	if strings.TrimSpace(cfg.GitHubAPIConnectorID) == "" || (needsGit && strings.TrimSpace(cfg.GitHubGitConnectorID) == "") {
+		return nil, errors.New("missing connector ID or provider")
+	}
+	list, err := gateway.Discover(ctx)
+	if err != nil {
+		return nil, err
+	}
+	base, err := list.Resolve(cfg.GitHubAPIConnectorID, "github")
+	if err != nil {
+		return nil, err
+	}
+	var gitBase string
+	if needsGit {
+		gitBase, err = list.Resolve(cfg.GitHubGitConnectorID, "custom_api")
+		if err != nil {
+			return nil, err
+		}
+		if gitBase == base {
+			return nil, errors.New("ambiguous GitHub connector URLs")
+		}
+	}
+	api, err := verifyBot(ctx, gateway, base, cfg.GitHubBotLogin, cfg.GitHubOrgID)
+	if err != nil {
+		return nil, err
+	}
+	return &WorkerAccess{API: api, GitBaseURL: gitBase}, nil
+}
+
+func verifyBot(ctx context.Context, gateway connectors.Gateway, base, login string, orgID int64) (*API, error) {
 	client, err := gh.NewClient(gh.WithURLs(&base, &base), gh.WithTransport(gateway), gh.WithTimeout(10*time.Second))
 	if err != nil {
 		return nil, errors.New("invalid GitHub connector")
 	}
-	bot, _, err := client.Users.Get(ctx, "")
-	if err != nil || bot.GetLogin() == "" {
+	bot, resp, err := client.Users.Get(ctx, "")
+	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || bot.GetLogin() == "" {
 		return nil, errors.New("cannot verify GitHub connector account")
 	}
-	if !strings.EqualFold(bot.GetLogin(), cfg.GitHubBotLogin) {
+	if !strings.EqualFold(bot.GetLogin(), login) {
 		return nil, errors.New("GitHub connector account mismatch")
 	}
-	return &API{client: client, bot: bot, orgID: cfg.GitHubOrgID}, nil
+	return &API{client: client, bot: bot, orgID: orgID}, nil
 }
 
 type Repository struct {

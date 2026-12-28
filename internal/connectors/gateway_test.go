@@ -1,6 +1,7 @@
 package connectors
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -71,7 +72,131 @@ func TestNoCredentialOrDirectFallback(t *testing.T) {
 	if _, err := g.RoundTrip(req); err == nil {
 		t.Fatal("sent authorization header")
 	}
+	multiAuth := httptest.NewRequest("GET", listURL, nil)
+	multiAuth.Header.Add("Authorization", "")
+	multiAuth.Header.Add("Authorization", "Bearer secret")
+	if _, err := g.RoundTrip(multiAuth); err == nil {
+		t.Fatal("sent duplicate authorization header")
+	}
+	proxyAuth := httptest.NewRequest("GET", listURL, nil)
+	proxyAuth.Header.Set("Proxy-Authorization", "Basic secret")
+	if _, err := g.RoundTrip(proxyAuth); err == nil {
+		t.Fatal("sent proxy authorization header")
+	}
 	if _, err := g.RoundTrip(httptest.NewRequest("GET", "https://api.github.com/user", nil)); err == nil {
 		t.Fatal("allowed direct GitHub request")
+	}
+}
+
+func TestDiscoverSnapshotAndFailClosed(t *testing.T) {
+	const secret = "ghp_secret_must_not_leak"
+	t.Run("snapshot resolves multiple providers", func(t *testing.T) {
+		var calls int
+		g := Gateway{Transport: transport(func(req *http.Request) (*http.Response, error) {
+			calls++
+			w := httptest.NewRecorder()
+			fmt.Fprint(w, `{"connections":[
+				{"id":"oauth-bot","provider":"github","connection_type":"oauth","allowed":true,"gateway_base_url":"http://sprite.internal/v1/gateway/oauth"},
+				{"id":"git-bot","provider":"custom_api","connection_type":"api_key","allowed":true,"gateway_base_url":"http://sprite.internal/v1/gateway/git"}
+			]}`)
+			return w.Result(), nil
+		})}
+		list, err := g.Discover(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		apiURL, err := list.Resolve("oauth-bot", "github")
+		if err != nil || apiURL != "http://sprite.internal/v1/gateway/oauth/" {
+			t.Fatalf("apiURL = %q, %v", apiURL, err)
+		}
+		gitURL, err := list.Resolve("git-bot", "custom_api")
+		if err != nil || gitURL != "http://sprite.internal/v1/gateway/git/" {
+			t.Fatalf("gitURL = %q, %v", gitURL, err)
+		}
+		if calls != 1 {
+			t.Fatalf("discovery calls = %d, want 1", calls)
+		}
+	})
+
+	t.Run("nil snapshot fails closed", func(t *testing.T) {
+		var nilList *Connections
+		if _, err := nilList.Resolve("oauth-bot", "github"); err == nil {
+			t.Fatal("resolved against nil snapshot")
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		fn   func(*http.Request) (*http.Response, error)
+	}{
+		{"transport outage", func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("dial failed: " + secret)
+		}},
+		{"non-200 status", func(*http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, secret)
+			return w.Result(), nil
+		}},
+		{"redirect rejected", func(*http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			w.Header().Set("Location", "https://api.github.com/?"+secret)
+			w.WriteHeader(http.StatusFound)
+			return w.Result(), nil
+		}},
+		{"malformed JSON", func(*http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			fmt.Fprint(w, "{invalid "+secret)
+			return w.Result(), nil
+		}},
+		{"oversized body", func(*http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			fmt.Fprintf(w, `{"connections":[{"id":"bot","provider":"github","gateway_base_url":"http://sprite.internal/a","pad":%q}]}`, strings.Repeat("x", (4<<20)+1))
+			return w.Result(), nil
+		}},
+		{"restricted takes precedence", func(*http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			fmt.Fprint(w, `{"connections":[{"id":"bot","provider":"github","gateway_base_url":"http://sprite.internal/a"}],
+				"restricted":[{"id":"bot","provider":"github"}]}`)
+			return w.Result(), nil
+		}},
+		{"allowed false", func(*http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			fmt.Fprint(w, `{"connections":[{"id":"bot","provider":"github","allowed":false,"gateway_base_url":"http://sprite.internal/a"}]}`)
+			return w.Result(), nil
+		}},
+		{"duplicate ID ambiguous", func(*http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			fmt.Fprint(w, `{"connections":[
+				{"id":"bot","provider":"github","gateway_base_url":"http://sprite.internal/a"},
+				{"id":"bot","provider":"github","gateway_base_url":"http://sprite.internal/a"}
+			]}`)
+			return w.Result(), nil
+		}},
+		{"wrong oauth connection_type", func(*http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			fmt.Fprint(w, `{"connections":[{"id":"bot","provider":"github","connection_type":"api_key","gateway_base_url":"http://sprite.internal/a"}]}`)
+			return w.Result(), nil
+		}},
+		{"wrong custom_api connection_type", func(*http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			fmt.Fprint(w, `{"connections":[{"id":"git","provider":"custom_api","connection_type":"oauth","gateway_base_url":"http://sprite.internal/a"}]}`)
+			return w.Result(), nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := Gateway{Transport: transport(tc.fn)}
+			id, provider := "bot", "github"
+			if strings.Contains(tc.name, "custom_api") {
+				id, provider = "git", "custom_api"
+			}
+			got, err := g.Resolve(t.Context(), id, provider)
+			if got != "" || err == nil {
+				t.Fatalf("expected failure, got %q, %v", got, err)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("error leaked secret: %v", err)
+			}
+		})
 	}
 }

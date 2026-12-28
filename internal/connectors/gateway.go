@@ -31,28 +31,52 @@ type connection struct {
 	Allowed  *bool  `json:"allowed"`
 }
 
-// Resolve selects exactly one allowed connection. The provider alone cannot
-// select among multiple accounts. Never include discovery content in errors.
+// Connections is one discovery response. Resolve all grants for a turn
+// against the same snapshot, then discard it.
+type Connections struct {
+	Connections []connection `json:"connections"`
+	Restricted  []connection `json:"restricted"`
+}
+
 func (g Gateway) Resolve(ctx context.Context, id, provider string) (string, error) {
 	if strings.TrimSpace(id) == "" || provider == "" {
 		return "", errors.New("missing connector ID or provider")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+	list, err := g.Discover(ctx)
 	if err != nil {
 		return "", err
+	}
+	return list.Resolve(id, provider)
+}
+
+func (g Gateway) Discover(ctx context.Context) (*Connections, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+	if err != nil {
+		return nil, err
 	}
 	client := http.Client{Timeout: 10 * time.Second, Transport: g}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", errors.New("connector discovery unavailable")
+		return nil, errors.New("connector discovery unavailable")
 	}
 	defer resp.Body.Close()
-	var list struct {
-		Connections []connection `json:"connections"`
-		Restricted  []connection `json:"restricted"`
+	var list Connections
+	const limit = 4 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if resp.StatusCode != http.StatusOK || err != nil || len(body) > limit || json.Unmarshal(body, &list) != nil {
+		return nil, errors.New("connector discovery failed")
 	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&list) != nil {
-		return "", errors.New("connector discovery failed")
+	return &list, nil
+}
+
+// Resolve selects exactly one allowed connection. The provider alone cannot
+// select among multiple accounts. Never include discovery content in errors.
+func (list *Connections) Resolve(id, provider string) (string, error) {
+	if strings.TrimSpace(id) == "" || provider == "" {
+		return "", errors.New("missing connector ID or provider")
+	}
+	if list == nil {
+		return "", errors.New("connector unavailable")
 	}
 	for _, c := range list.Restricted {
 		if c.ID == id {
@@ -65,12 +89,13 @@ func (g Gateway) Resolve(ctx context.Context, id, provider string) (string, erro
 			continue
 		}
 		if base != "" || c.Provider != provider || (c.Allowed != nil && !*c.Allowed) ||
-			(provider == "github" && c.Type != "" && c.Type != "oauth") {
+			(provider == "github" && c.Type != "" && c.Type != "oauth") ||
+			(provider == "custom_api" && c.Type != "" && c.Type != "api_key") {
 			return "", errors.New("ambiguous or mismatched connector")
 		}
 		u, err := url.Parse(c.BaseURL)
-		if err != nil || !internalURL(u) || u.RawQuery != "" || u.Fragment != "" ||
-			u.ForceQuery || u.Path == "" || u.Path == "/" || u.RawPath != "" {
+		if err != nil || !internalURL(u) || u.Path == "" || u.Path == "/" ||
+			c.BaseURL != "http://sprite.internal"+u.Path || u.EscapedPath() != u.Path {
 			return "", errors.New("invalid connector gateway URL")
 		}
 		base = strings.TrimSuffix(c.BaseURL, "/") + "/"
@@ -82,14 +107,15 @@ func (g Gateway) Resolve(ctx context.Context, id, provider string) (string, erro
 }
 
 func internalURL(u *url.URL) bool {
-	return u.Scheme == "http" && u.Host == "sprite.internal" && u.User == nil &&
+	return u != nil && u.Scheme == "http" && u.Host == "sprite.internal" && u.User == nil &&
 		path.Clean(u.Path) == strings.TrimSuffix(u.Path, "/") && !strings.Contains(u.Path, `\`)
 }
 
 // RoundTrip guards SDK requests as well as discovery. Reject redirects at the
 // transport boundary so they cannot change the connection or replay a POST.
 func (g Gateway) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !internalURL(req.URL) || req.Header.Get("Authorization") != "" {
+	if !internalURL(req.URL) || len(req.Header.Values("Authorization")) > 0 ||
+		len(req.Header.Values("Proxy-Authorization")) > 0 {
 		return nil, errors.New("invalid gateway request")
 	}
 	transport := g.Transport

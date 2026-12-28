@@ -1,4 +1,4 @@
-// Package config loads the shared settings for webhook intake and scheduling.
+// Package config loads settings for the router and Worker.
 package config
 
 import (
@@ -34,6 +34,53 @@ type Config struct {
 
 var botLoginPattern = regexp.MustCompile(`^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$`)
 
+// Worker contains only non-secret deployment settings. Connector IDs are
+// checked when needed so a missing grant cannot disable local operations.
+type Worker struct {
+	GitHubBotLogin       string
+	GitHubOrgID          int64
+	GitHubAPIConnectorID string
+	GitHubGitConnectorID string
+}
+
+func LoadWorker() (Worker, error) {
+	return loadWorker(os.LookupEnv)
+}
+
+func loadWorker(lookupEnv func(string) (string, bool)) (Worker, error) {
+	rawLogin, _ := lookupEnv("GITHUB_BOT_LOGIN")
+	login, err := botLogin(rawLogin)
+	if err != nil {
+		return Worker{}, err
+	}
+	apiID, _ := lookupEnv("GITHUB_API_CONNECTOR_ID")
+	gitID, _ := lookupEnv("GITHUB_GIT_CONNECTOR_ID")
+	cfg := Worker{
+		GitHubBotLogin:       login,
+		GitHubAPIConnectorID: strings.TrimSpace(apiID),
+		GitHubGitConnectorID: strings.TrimSpace(gitID),
+	}
+	// Discovery only requires the bot login. VerifyUpstream fails closed
+	// without the organization ID.
+	if raw, _ := lookupEnv("GITHUB_ORG_ID"); raw != "" {
+		cfg.GitHubOrgID, err = positiveInteger("GITHUB_ORG_ID", raw)
+		if err != nil {
+			return Worker{}, err
+		}
+	}
+	return cfg, nil
+}
+
+func botLogin(value string) (string, error) {
+	if strings.TrimSpace(value) == "" {
+		return "", errors.New("GITHUB_BOT_LOGIN is required")
+	}
+	if len(value) > 39 || !botLoginPattern.MatchString(value) {
+		return "", errors.New("GITHUB_BOT_LOGIN must be a GitHub username without @")
+	}
+	return value, nil
+}
+
 // Load reads the environment and validates all settings before startup.
 func Load() (Config, error) {
 	return load(os.LookupEnv)
@@ -54,18 +101,16 @@ func load(lookupEnv func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
-	botLogin, _ := lookupEnv("GITHUB_BOT_LOGIN")
-	if strings.TrimSpace(botLogin) == "" {
-		return Config{}, errors.New("GITHUB_BOT_LOGIN is required")
-	}
-	if len(botLogin) > 39 || !botLoginPattern.MatchString(botLogin) {
-		return Config{}, errors.New("GITHUB_BOT_LOGIN must be a GitHub username without @")
+	rawLogin, _ := lookupEnv("GITHUB_BOT_LOGIN")
+	login, err := botLogin(rawLogin)
+	if err != nil {
+		return Config{}, err
 	}
 
 	cfg := Config{
 		GitHubWebhookSecret:   secret,
 		GitHubOrgID:           orgID,
-		GitHubBotLogin:        botLogin,
+		GitHubBotLogin:        login,
 		DefaultModel:          "gemini-flash-lite",
 		StateDBPath:           "/var/lib/orchestrator/state.db",
 		IdleTimeoutMS:         30_000,
