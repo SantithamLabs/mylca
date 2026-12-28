@@ -65,6 +65,9 @@ func routingTask(ctx context.Context, db taskReader, event github.Event) (Task, 
 		if errors.Is(err, sql.ErrNoRows) {
 			return Task{}, nil
 		}
+		if err == nil {
+			err = db.QueryRowContext(ctx, "SELECT COALESCE((SELECT revision FROM ci_revisions WHERE task_id=?),0)", task.ID).Scan(&task.ciRevision)
+		}
 		return task, err
 	}
 	if event.EventType == "pull_request" && event.Action == "closed" {

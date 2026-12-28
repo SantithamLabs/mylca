@@ -182,6 +182,9 @@ func (s *Store) CommitTurnResultWithLimit(ctx context.Context, turnID, spriteNam
 		}
 
 		if ciDelta != 0 {
+			if err := tx.AdvanceCI(ctx, ct.Task.ID); err != nil {
+				return err
+			}
 			ct.Task.PRNumber = newPR
 			if err := tx.pauseCI(ctx, ct.Task, turnID, limit, now); err != nil {
 				return err

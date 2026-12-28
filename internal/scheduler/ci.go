@@ -46,5 +46,5 @@ func (r router) ci(ctx context.Context, e github.Event, t store.Task) (decision,
 		return decision{action: retryDelivery, routingJSON: routingProgress{Phase: "unverifiable", Reason: err.Error()}.encode()}, nil
 	}
 	data, _ := json.Marshal(report)
-	return decision{action: ignore, routingJSON: string(data), failures: failures, baseRef: report.Base}, nil
+	return decision{action: ignore, ciState: report.State, routingJSON: string(data), failures: failures, baseRef: report.Base}, nil
 }

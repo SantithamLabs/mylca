@@ -281,6 +281,14 @@ func (s *Scheduler) route(ctx context.Context, d store.Delivery, delay time.Dura
 		if err := tx.ClaimDelivery(ctx, d, task, now, retryAt, plan.routingJSON); err != nil {
 			return err
 		}
+		if plan.ciState == "satisfied" {
+			return tx.ResetCI(ctx, task.ID, now)
+		}
+		if plan.ciState != "" {
+			if err := tx.AdvanceCI(ctx, task.ID); err != nil {
+				return err
+			}
+		}
 		if len(plan.failures) > 0 {
 			d.Event.CIFailures = plan.failures
 			d.Event.BaseRef = plan.baseRef

@@ -28,6 +28,7 @@ type Task struct {
 	Generation      int
 	SpriteName      string
 	LastPushedSHA   string
+	ciRevision      int64 // Compared by ClaimDelivery for CI reads only.
 }
 
 const taskColumns = `id, repo_id, repo_full_name, COALESCE(fork_repo_id, 0),

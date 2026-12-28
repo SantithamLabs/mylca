@@ -56,12 +56,16 @@ func (s *Scheduler) recoverLocked(ctx context.Context) error {
 func (s *Scheduler) recoverTurnLocked(ctx context.Context, ct store.ClaimedTurn) error {
 	now := s.now().UTC()
 
-	// 1. Destroyed task (e.g. PR closed while provisioning or running).
-	if ct.Task.State == "DESTROYED" || ct.Turn.ErrorMessage == "PR_CLOSED" {
+	// 1. PR closure or a notice invalidated while provisioning or running.
+	if ct.Task.State == "DESTROYED" || ct.Turn.ErrorMessage == "PR_CLOSED" || ct.Turn.ErrorMessage == "CI_RESET" {
+		reason := "PR_CLOSED"
+		if ct.Turn.ErrorMessage == "CI_RESET" {
+			reason = "CI_RESET"
+		}
 		if ct.Turn.DispatchedAt.IsZero() {
 			// Never dispatched to any sidecar: supersede locally. If the destroyed
 			// task retains a sprite_name, that pending deletion continues to hold 1 slot.
-			_, err := s.state.FinalizeTurn(ctx, ct.Turn.ID, "SUPERSEDED", "PR_CLOSED", now)
+			_, err := s.state.FinalizeTurn(ctx, ct.Turn.ID, "SUPERSEDED", reason, now)
 			if err == nil {
 				s.NotifySlotReleased()
 			}
@@ -69,7 +73,7 @@ func (s *Scheduler) recoverTurnLocked(ctx context.Context, ct store.ClaimedTurn)
 		}
 		if ct.Task.SpriteName == "" {
 			// Sprite already deleted; finalize locally.
-			_, err := s.state.FinalizeTurn(ctx, ct.Turn.ID, "SUPERSEDED", "PR_CLOSED", now)
+			_, err := s.state.FinalizeTurn(ctx, ct.Turn.ID, "SUPERSEDED", reason, now)
 			if err == nil {
 				s.NotifySlotReleased()
 			}
@@ -88,13 +92,13 @@ func (s *Scheduler) recoverTurnLocked(ctx context.Context, ct store.ClaimedTurn)
 			_, err := s.commitAndAckResultLocked(ctx, ct.Turn.ID, ct.Task.SpriteName, *resp.Result)
 			return err
 		case sidecar.ResultNotFound, sidecar.ResultAcknowledged:
-			_, err := s.state.FinalizeTurn(ctx, ct.Turn.ID, "SUPERSEDED", "PR_CLOSED", now)
+			_, err := s.state.FinalizeTurn(ctx, ct.Turn.ID, "SUPERSEDED", reason, now)
 			if err == nil {
 				s.NotifySlotReleased()
 			}
 			return err
 		case sidecar.ResultPending:
-			return s.requestCancelLocked(ctx, ct, "SUPERSEDED", "PR_CLOSED")
+			return s.requestCancelLocked(ctx, ct, "SUPERSEDED", reason)
 		default:
 			return nil
 		}

@@ -116,3 +116,30 @@ func (tx *Tx) pauseCI(ctx context.Context, t Task, turnID string, limit int64, n
  WHERE task_id=? AND mode='CODE' AND status='QUEUED' AND json_array_length(payload_json,'$.ci_failures')>0`, timestamp(now), t.ID)
 	return err
 }
+
+// AdvanceCI invalidates policy reads started before a newer observation or
+// budget change, including when a separate sweep overlaps the live router.
+func (tx *Tx) AdvanceCI(ctx context.Context, id string) error {
+	_, err := tx.sql.ExecContext(ctx, `INSERT INTO ci_revisions(task_id,revision) VALUES(?,1)
+ ON CONFLICT(task_id) DO UPDATE SET revision=revision+1`, id)
+	return err
+}
+
+// ResetCI retires the current notice. A dispatched notice keeps its slot
+// until the Worker has confirmed completion or cancellation.
+func (tx *Tx) ResetCI(ctx context.Context, id string, now time.Time) error {
+	if err := tx.AdvanceCI(ctx, id); err != nil {
+		return err
+	}
+	if _, err := tx.sql.ExecContext(ctx, `UPDATE turns SET status=CASE WHEN status='QUEUED' THEN 'SUPERSEDED' ELSE status END,
+ finished_at=CASE WHEN status='QUEUED' THEN ? END,error_message='CI_RESET'
+ WHERE id=(SELECT notice_id FROM ci_pauses WHERE task_id=?) AND status IN ('QUEUED','RUNNING')`, timestamp(now), id); err != nil {
+		return err
+	}
+	if _, err := tx.sql.ExecContext(ctx, "DELETE FROM ci_pauses WHERE task_id=?", id); err != nil {
+		return err
+	}
+	_, err := tx.sql.ExecContext(ctx, `UPDATE tasks SET ci_fix_attempts=0,ci_pause_notified=0
+ WHERE id=? AND state!='DESTROYED'`, id)
+	return err
+}

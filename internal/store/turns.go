@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/dkh/mylca/internal/github"
@@ -106,6 +107,13 @@ func (tx *Tx) QueueTurn(ctx context.Context, taskID string, request TurnRequest,
 		id, request.DedupKey, event.EventType+"."+event.Action, request.Mode, string(payload),
 		timestamp(queuedAt), timestamp(request.ReadyAfter), taskID, event.RepoID, number).Scan(&id)
 	if err == nil {
+		// Intake already excludes the deployment bot. Reset only on the first
+		// insertion, never on a duplicate delivery or another part of a review.
+		if request.Mode == "CODE" && humanInstruction(event) {
+			if err := tx.ResetCI(ctx, taskID, queuedAt); err != nil {
+				return "", false, err
+			}
+		}
 		return id, true, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -119,4 +127,17 @@ func (tx *Tx) QueueTurn(ctx context.Context, taskID string, request TurnRequest,
 		return "", false, fmt.Errorf("resolve existing turn: %w", err)
 	}
 	return id, false, nil
+}
+
+func humanInstruction(e github.Event) bool {
+	switch e.EventType {
+	case "issues", "issue_comment", "pull_request_review", "pull_request_review_comment":
+	default:
+		return false
+	}
+	author := e.Sender
+	if e.Comment != nil && e.Comment.Author != nil {
+		author = e.Comment.Author
+	}
+	return author != nil && author.Login != "" && !strings.HasSuffix(strings.ToLower(author.Login), "[bot]") && (author.Type == "" || strings.EqualFold(author.Type, "User"))
 }

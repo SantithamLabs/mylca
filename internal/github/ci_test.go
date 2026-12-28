@@ -27,6 +27,7 @@ func TestRequiredChecks(t *testing.T) {
 		{"status", protected(testgithub.Checks("head", "", pass, `{"id":"status","context":"deploy","isRequired":true,"state":"ERROR"}`)), "failing", "head"},
 		{"merge", testgithub.Checks("head", "merge", testgithub.JobCheck("build", "FAILURE", true, 31)), "failing", "merge"},
 		{"wrong source", testgithub.Checks("head", "", strings.Replace(pass, "15368", "1234", 1)), "", ""},
+		{"missing policy", strings.Replace(testgithub.Checks("head", "", pass), `,"branchProtectionRule":null`, "", 1), "", ""},
 		{"partial", `{"errors":[{"message":"denied"}]}`, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

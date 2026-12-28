@@ -24,6 +24,7 @@ const (
 )
 
 type decision struct {
+	ciState      string
 	action       action
 	mode         string
 	forkRepoID   int64

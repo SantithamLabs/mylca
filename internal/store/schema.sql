@@ -86,3 +86,8 @@ CREATE TABLE IF NOT EXISTS ci_pauses (
     task_id   TEXT PRIMARY KEY REFERENCES tasks(id),
     notice_id TEXT NOT NULL UNIQUE REFERENCES turns(id)
 );
+
+CREATE TABLE IF NOT EXISTS ci_revisions (
+    task_id  TEXT PRIMARY KEY REFERENCES tasks(id),
+    revision INTEGER NOT NULL
+);

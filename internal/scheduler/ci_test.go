@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -200,5 +201,121 @@ func TestPauseThreshold(t *testing.T) {
 		if n, notified, err := h.store.TaskCIState(ctx, task.ID); err != nil || !notified || int64(n) != limit {
 			t.Fatal(n, notified, err)
 		}
+	}
+}
+
+func TestCIResetCycles(t *testing.T) {
+	ctx := t.Context()
+	h := newE2EHarness(t, time.Now())
+	task, first, sprite := setupRunningTurn(t, h.store, 1, "ci:first", h.Now())
+	s := NewWithGateway(h.store, h.gh.Config, connectors.Gateway{Transport: h.gh})
+	budget := func(want int, notified bool) {
+		t.Helper()
+		if n, sent, err := h.store.TaskCIState(ctx, task.ID); err != nil || n != want || sent != notified {
+			t.Fatal(n, sent, err)
+		}
+	}
+	pause := func(id, head string) {
+		t.Helper()
+		out := store.TurnOutcome{TurnID: id, Mode: "CODE", Status: "COMPLETED", Outcome: "PUSHED", PRNumber: 7, PushedSHA: head, CIRepairRan: true}
+		if ok, err := h.store.CommitTurnResultWithLimit(ctx, id, sprite, out, h.Now(), 1); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		budget(1, false)
+	}
+	pause(first, "head")
+	notice, err := h.store.ClaimNextTurn(ctx, 2, h.Now())
+	if err != nil || notice.Turn.Mode != "NOTICE" {
+		t.Fatal(notice, err)
+	}
+	out := store.TurnOutcome{TurnID: notice.Turn.ID, Mode: "NOTICE", Status: "COMPLETED", Outcome: "NOTIFIED", PRNumber: 7}
+	if _, err := h.store.CommitTurnResult(ctx, out.TurnID, sprite, out, h.Now()); err != nil {
+		t.Fatal(err)
+	}
+	budget(1, true)
+	rules := `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build"},{"context":"external"}]}}]`
+	h.gh.SetRoute("repos/org/current/rules/branches/trunk", rules)
+	run := func(head string, nodes ...string) {
+		t.Helper()
+		h.gh.SetRoute("graphql", testgithub.Checks(head, "", nodes...))
+		if err := s.Drain(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	skipped := testgithub.JobCheck("build", "SKIPPED", true, 31)
+	external := `{"id":"status","context":"external","state":"SUCCESS","isRequired":true}`
+	run("head")
+	budget(1, true)
+	run("head", skipped)
+	budget(1, true)
+	run("head", testgithub.JobCheck("build", "ACTION_REQUIRED", true, 31), external)
+	budget(1, true)
+	run("head", skipped, `{"id":"status","context":"external","state":"FAILURE","isRequired":true}`)
+	budget(1, true)
+	run("old", skipped, external)
+	budget(1, true)
+	// A new delivery is an immediate wake even if the sweep read was deferred.
+	wake := github.Event{DeliveryID: "new-success", EventType: "workflow_run", Action: "completed", RepoID: 12,
+		WorkflowRun: &github.WorkflowRun{HeadRepoID: 44, HeadBranch: "mylca/issue-1", HeadSHA: "head", Trigger: "pull_request"}}
+	if _, err := h.store.RecordDelivery(ctx, wake, h.Now()); err != nil {
+		t.Fatal(err)
+	}
+	run("head", skipped, external, testgithub.JobCheck("extra", "FAILURE", false, 33))
+	budget(0, false)
+	second := h.QueueCodeTurn(task, "ci:head", h.Now())
+	if _, err := h.store.ClaimNextTurn(ctx, 2, h.Now()); err != nil {
+		t.Fatal(err)
+	}
+	pause(second, "second")
+	ready, err := h.store.ReadyTurns(ctx, time.Now())
+	if err != nil || len(ready) != 1 || ready[0].Turn.Mode != "NOTICE" || ready[0].Turn.ID == notice.Turn.ID {
+		t.Fatal(ready, err)
+	}
+	human := github.Event{DeliveryID: "human", EventType: "issue_comment", Action: "created", RepoID: 12, RepoFullName: "org/current", PRNumber: 7,
+		Comment: &github.Comment{ID: 99, MentionsBot: true, Author: &github.User{Login: "person", Type: "User"}}}
+	if _, err := h.store.RecordDelivery(ctx, human, h.Now()); err != nil {
+		t.Fatal(err)
+	}
+	run("second", skipped)
+	budget(0, false)
+	ready, err = h.store.ReadyTurns(ctx, time.Now())
+	if err != nil || len(ready) != 1 || ready[0].Turn.Mode != "CODE" {
+		t.Fatal(ready, err)
+	}
+	if _, err := h.store.ClaimNextTurn(ctx, 2, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	pause(ready[0].Turn.ID, "third")
+	if inserted, err := h.store.RecordDelivery(ctx, human, h.Now()); err != nil || inserted {
+		t.Fatal(err)
+	}
+	run("third", skipped)
+	budget(1, false)
+	run("third", testgithub.JobCheck("build", "NEUTRAL", true, 31), external)
+	budget(0, false)
+}
+
+func TestStaleSuccessDuringRouting(t *testing.T) {
+	ctx := t.Context()
+	h := newE2EHarness(t, time.Now())
+	task, id, sprite := setupRunningTurn(t, h.store, 1, "ci:first", h.Now())
+	out := store.TurnOutcome{TurnID: id, Mode: "CODE", Status: "COMPLETED", Outcome: "PUSHED", PRNumber: 7, PushedSHA: "head", CIRepairRan: true}
+	if _, err := h.store.CommitTurnResult(ctx, id, sprite, out, h.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s := NewWithGateway(h.store, h.gh.Config, connectors.Gateway{Transport: h.gh})
+	s.prepare = func(ctx context.Context, d store.Delivery, t store.Task) (decision, error) {
+		// A second owner commits a newer failure while the first is reading GitHub.
+		err := h.store.WithTx(ctx, func(tx *store.Tx) error { return tx.AdvanceCI(ctx, t.ID) })
+		return decision{action: ignore, ciState: "satisfied"}, err
+	}
+	if err := s.Drain(ctx); err == nil {
+		t.Fatal("stale delivery committed")
+	}
+	if n, _, err := h.store.TaskCIState(ctx, task.ID); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if _, err := h.store.NextPending(ctx, 0); err != nil {
+		t.Fatal(err)
 	}
 }

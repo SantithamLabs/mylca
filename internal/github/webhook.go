@@ -69,6 +69,7 @@ type Event struct {
 }
 
 type User struct {
+	Type  string `json:"type,omitempty"`
 	ID    int64  `json:"id,omitempty"`
 	Login string `json:"login,omitempty"`
 }
@@ -230,5 +231,5 @@ func user(account *gh.User) *User {
 	if account == nil {
 		return nil
 	}
-	return &User{ID: account.GetID(), Login: account.GetLogin()}
+	return &User{ID: account.GetID(), Login: account.GetLogin(), Type: account.GetType()}
 }

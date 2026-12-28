@@ -42,7 +42,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, turnID, expectedSpriteName 
 			return err
 		}
 
-		if ct.Turn.Status != "RUNNING" || ct.Turn.ErrorMessage == "PR_CLOSED" {
+		if ct.Turn.Status != "RUNNING" || ct.Turn.ErrorMessage == "PR_CLOSED" || ct.Turn.ErrorMessage == "CI_RESET" {
 			return ErrDispatchCancelled
 		}
 		if ct.Task.State != "ACTIVE" || ct.Task.SpriteName != expectedSpriteName {

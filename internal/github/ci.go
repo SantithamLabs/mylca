@@ -93,7 +93,7 @@ type pullChecks struct {
 	HeadRepository                 struct{ DatabaseID int64 }
 	BaseRef                        struct {
 		Name                 string
-		BranchProtectionRule *protection
+		BranchProtectionRule json.RawMessage
 	}
 	PotentialMergeCommit *commitChecks
 	Commits              struct {
@@ -242,7 +242,13 @@ func (api *API) RequiredChecks(ctx context.Context, t CITarget) (CIReport, error
 		} else if merge || cursor != nil {
 			return CIReport{}, errors.New("missing check results")
 		}
-		required, err := api.requirements(ctx, up, report.Base, p.BaseRef.BranchProtectionRule)
+		// A null protection rule is an explicit absence. A missing field
+		// cannot establish that rulesets are the entire policy.
+		var branch *protection
+		if json.Unmarshal(p.BaseRef.BranchProtectionRule, &branch) != nil {
+			return CIReport{}, errors.New("incomplete branch protection response")
+		}
+		required, err := api.requirements(ctx, up, report.Base, branch)
 		if err != nil {
 			return CIReport{}, err
 		}
@@ -253,11 +259,13 @@ func (api *API) RequiredChecks(ctx context.Context, t CITarget) (CIReport, error
 
 func (r *CIReport) evaluate(required []requirement, results []result) error {
 	seen := make([]bool, len(required))
+	ids := make(map[string]bool, len(results))
 	r.State = "satisfied"
 	for _, c := range results {
-		if c.IsRequired == nil || c.ID == "" {
+		if c.IsRequired == nil || c.ID == "" || ids[c.ID] {
 			return errors.New("missing check identity or requirement")
 		}
+		ids[c.ID] = true
 		if !*c.IsRequired {
 			continue
 		}
