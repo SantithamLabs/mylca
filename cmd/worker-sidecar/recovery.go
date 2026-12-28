@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dkh/mylca/internal/github"
+	"github.com/dkh/mylca/internal/gitwork"
 	"github.com/dkh/mylca/internal/lease"
 )
 
@@ -35,6 +36,7 @@ const (
 // turnProgress records crash-safe execution progress inside /workspace/.turns/{turn_id}/progress.json.
 // Never store credentials or gateway URLs here.
 type turnProgress struct {
+	gitwork.Pin
 	Phase          turnPhase       `json:"phase"`
 	ConversationID string          `json:"conversation_id,omitempty"`
 	RunID          string          `json:"run_id,omitempty"`
