@@ -166,3 +166,14 @@ The standard `devenv shell -- go test ./...` suite uses local fixtures and requi
 Run `devenv test` for the complete suite. It syncs the frozen environment and runs Go tests with the race detector, integration tag and real Agent Server checks. Local streaming fixtures exercise both OpenAI-compatible and Gemini requests, terminal tool calls, model switching and restart. The tests do not require live provider connections.
 
 The Worker reads `deploy/models.yaml` relative to its launch directory. Set `MYLCA_MODELS` to an absolute catalog path when launching elsewhere. Each selected provider must have one allowed Connector. A PR conversation mention can include `/model <alias>` if its author has current write access.
+
+## Run the local Fly.io graphical installer
+
+To provision `mylca` on Fly.io Sprites 2 through a guided local web UI, sign in with `flyctl` (optional; you can also paste a token in the UI) and launch `cmd/mylca-installer`:
+
+```sh
+flyctl auth login
+devenv shell -- go run ./cmd/mylca-installer
+```
+
+The installer binds strictly to `127.0.0.1` (default port `8090`), prints the local URL and opens your browser automatically. Pass `--port 0` to pick an available port or `--no-open` to suppress launching the browser. It detects `FLY_API_TOKEN`, `~/.fly/config.yml` or `flyctl auth token`, validates configuration against `internal/config`, runs a read-only preflight check, streams redacted provisioning progress over Server-Sent Events and smoke-tests the deployment with a disposable Worker before printing the GitHub organization webhook handoff summary.

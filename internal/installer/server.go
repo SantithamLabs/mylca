@@ -517,6 +517,7 @@ func defaultStepSpecs(_ ValidatedConfig, opts Options) []StepSpec {
 		provisionConnectorsStep(opts.GitHubAPIBaseURL, opts.HTTPClient),
 		provisionTemplateStep(opts.SpriteExec),
 		provisionOrchestratorStep(opts.SpriteExec),
+		verifyDeploymentStep(opts.HTTPClient, opts.SpriteExec),
 	}
 }
 

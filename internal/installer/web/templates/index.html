@@ -283,7 +283,27 @@
             <p class="panel-description">Review smoke-test results, webhook endpoint details and repository onboarding steps.</p>
           </div>
           <div class="panel-body" data-slot="verification">
-            <p class="slot-hint">Verification results and handoff details will appear once installation completes.</p>
+            <div id="verification-empty" class="slot-hint">Verification results and handoff details will appear once installation completes.</div>
+            <div id="verification-content" hidden>
+              <div class="subcard">
+                <h3>GitHub Organization Webhook Setup</h3>
+                <p><strong>Payload URL:</strong> <code id="handoff-webhook-url"></code></p>
+                <p><strong>Content type:</strong> <code>application/json</code> · Use the <code>GITHUB_WEBHOOK_SECRET</code> you configured.</p>
+                <p><strong>Required events (6):</strong> <code>issues</code>, <code>issue_comment</code>, <code>pull_request</code>, <code>pull_request_review</code>, <code>pull_request_review_comment</code>, <code>workflow_run</code>. Leave <em>Check suites</em> disabled.</p>
+                <p class="muted">To onboard any public or private organization repository, grant the bot account <strong>Read</strong> access on GitHub — no Connector edits or router restart required.</p>
+              </div>
+              <div class="subcard stack-top">
+                <h3>Smoke Verification Checks</h3>
+                <ul id="handoff-checks"></ul>
+              </div>
+              <div class="subcard stack-top">
+                <div class="progress-toolbar">
+                  <h3>Non-Secret Deployment Manifest</h3>
+                  <button type="button" class="btn btn-secondary" id="btn-copy-manifest">Copy Manifest JSON</button>
+                </div>
+                <pre id="handoff-manifest" class="step-logs"></pre>
+              </div>
+            </div>
           </div>
         </section>
       </main>

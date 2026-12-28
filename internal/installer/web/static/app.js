@@ -443,6 +443,11 @@
       handleSnapshot(ev);
       es.close();
       if (indicator) indicator.textContent = "Completed";
+      const parsed = JSON.parse(ev.data);
+      if (parsed.snapshot && parsed.snapshot.status === "succeeded") {
+        renderVerificationSummary(parsed.snapshot);
+        activateSection("verification");
+      }
     });
     es.addEventListener("step", (ev) => {
       const parsed = JSON.parse(ev.data);
@@ -507,6 +512,40 @@
         connectRunStream(activeRunID);
       } catch (err) {
         showBanner("progress-banner", err.message, "error");
+      }
+    });
+  }
+
+  function renderVerificationSummary(snap) {
+    const emptyEl = document.getElementById("verification-empty");
+    const contentEl = document.getElementById("verification-content");
+    const webhookEl = document.getElementById("handoff-webhook-url");
+    const checksEl = document.getElementById("handoff-checks");
+    const manifestEl = document.getElementById("handoff-manifest");
+    if (!contentEl || !snap || !snap.artifacts) return;
+
+    if (emptyEl) emptyEl.hidden = true;
+    contentEl.hidden = false;
+    if (webhookEl) webhookEl.textContent = snap.artifacts.webhook_url || "";
+    if (checksEl) {
+      checksEl.innerHTML = "";
+      (snap.artifacts.verification_checks || []).forEach((chk) => {
+        const li = document.createElement("li");
+        li.textContent = chk;
+        checksEl.appendChild(li);
+      });
+    }
+    if (manifestEl) {
+      manifestEl.textContent = JSON.stringify(snap.artifacts, null, 2);
+    }
+  }
+
+  const btnCopyManifest = document.getElementById("btn-copy-manifest");
+  if (btnCopyManifest) {
+    btnCopyManifest.addEventListener("click", async () => {
+      const manifestEl = document.getElementById("handoff-manifest");
+      if (manifestEl && navigator.clipboard) {
+        await navigator.clipboard.writeText(manifestEl.textContent || "");
       }
     });
   }
