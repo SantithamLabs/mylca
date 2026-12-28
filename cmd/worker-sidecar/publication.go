@@ -1,0 +1,217 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"path/filepath"
+	"strings"
+
+	"github.com/dkh/mylca/internal/github"
+	"github.com/dkh/mylca/internal/gitwork"
+)
+
+const publicationFile = "publication.json"
+
+type githubPublisher struct{ root string }
+
+// The agent proposes an outcome and text only. Read the commit from the
+// detached checkout and derive all identifiers from trusted Worker state.
+type proposal struct {
+	Outcome string `json:"outcome"`
+	Summary string `json:"summary"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+type publication struct {
+	github.Publication
+	Reason                  string
+	Oversized, Pushed, Sent bool
+}
+
+func (p githubPublisher) path(id string) string {
+	return filepath.Join(p.root, turnsDirName, id, publicationFile)
+}
+func (p githubPublisher) save(plan publication) error {
+	b, err := json.Marshal(plan)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(p.path(plan.TurnID), b)
+}
+
+func (p githubPublisher) plan(ctx context.Context, turn dispatch, progress turnProgress, repo *gitwork.Session) (publication, error) {
+	var plan publication
+	raw, ok, err := readOptionalFile(p.path(turn.TurnID))
+	if err != nil {
+		return plan, err
+	}
+	if ok {
+		if json.Unmarshal(raw, &plan) != nil || plan.TurnID != turn.TurnID {
+			return plan, github.Denied("invalid publication record")
+		}
+		return plan, nil
+	}
+	var a proposal
+	dec := json.NewDecoder(bytes.NewReader(progress.AgentOutput))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&a) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(a.Summary) == "" || len(a.Summary) > 60000 || strings.Contains(a.Summary, "<!-- mylca-turn:") {
+		return plan, github.Denied("invalid agent output")
+	}
+	for _, pattern := range secretPatterns {
+		if pattern.MatchString(a.Summary) {
+			return plan, github.Denied("unsafe summary")
+		}
+	}
+	plan.Publication = github.Publication{TurnID: turn.TurnID, Outcome: a.Outcome, Summary: a.Summary}
+	switch turn.Mode + "/" + a.Outcome {
+	case "CODE/PUSHED":
+		plan.Commit, err = repo.Candidate(ctx, progress.InputHeadSHA)
+		if err != nil {
+			return plan, err
+		}
+	case "CODE/BLOCKED":
+		if validateCompactText("reason", a.Reason, true) != nil {
+			return plan, github.Denied("missing blocked reason")
+		}
+		plan.Reason = a.Reason
+	case "CODE/NO_CHANGES":
+	default:
+		return plan, github.Denied("invalid publication outcome")
+	}
+	return plan, p.save(plan)
+}
+
+func (plan publication) result(turn dispatch, id int64) (json.RawMessage, error) {
+	res := turnResult{TurnID: turn.TurnID, Mode: turn.Mode, Status: resultStatusCompleted, Outcome: plan.Outcome, PRNumber: turn.Event.PRNumber, Reason: plan.Reason}
+	switch plan.Outcome {
+	case "PUSHED":
+		res.PRNumber = int(id)
+		res.PushedSHA = plan.Commit
+	default:
+		res.CommentID = id
+	}
+	return json.Marshal(res)
+}
+
+func (p githubPublisher) Publish(ctx context.Context, turn dispatch, a *github.WorkerAccess, progress turnProgress) (json.RawMessage, error) {
+	raw, err := p.publish(ctx, turn, a, progress)
+	var denied github.Denied
+	if errors.As(err, &denied) || errors.Is(err, gitwork.ErrStale) {
+		return marshalFailureResult(turn, resultStatusFailed, "invalid output or GitHub target changed")
+	}
+	return raw, err
+}
+
+func (p githubPublisher) publish(ctx context.Context, turn dispatch, a *github.WorkerAccess, progress turnProgress) (json.RawMessage, error) {
+	if progress.Target == nil || !commitSHAPattern.MatchString(progress.InputHeadSHA) {
+		return nil, github.Denied("missing input")
+	}
+	repo, err := gitwork.New(ctx, p.root, a.GitBaseURL)
+	if err != nil {
+		return nil, err
+	}
+	defer repo.Close()
+	plan, err := p.plan(ctx, turn, progress, repo)
+	if err != nil {
+		return nil, err
+	}
+	e := turn.Event
+	recheck := func() (github.TurnContext, error) { return a.API.Recheck(ctx, turn.Mode, e, *progress.Target) }
+	t, err := recheck()
+	if err != nil {
+		return nil, err
+	}
+	pin := progress.Pin
+	if plan.Outcome == "PUSHED" {
+		if err = p.push(ctx, repo, t, e, pin, &plan); err != nil {
+			return nil, err
+		}
+		// A push and its PR write are separate authorization decisions.
+		t, err = recheck()
+		if err != nil {
+			return nil, err
+		}
+		if plan.Pushed {
+			head, err := repo.ForkHead(ctx, t, e)
+			if err != nil {
+				return nil, err
+			}
+			if head != plan.Commit {
+				return nil, gitwork.ErrStale
+			}
+			if e.PRNumber != 0 {
+				pin.InputHeadSHA = plan.Commit
+			}
+		}
+	}
+	if err = repo.Check(ctx, t, e, pin); err != nil {
+		return nil, err
+	}
+	plan.Sent = true
+	if err = p.save(plan); err != nil {
+		return nil, err
+	}
+	id, err := a.API.Write(ctx, t, e, plan.Publication)
+	if err != nil {
+		return nil, err
+	}
+	return plan.result(turn, id)
+}
+
+func (p githubPublisher) push(ctx context.Context, repo *gitwork.Session, t github.TurnContext, e github.Event, pin gitwork.Pin, plan *publication) error {
+	head, err := repo.ForkHead(ctx, t, e)
+	if err != nil {
+		return err
+	}
+	expected := ""
+	if e.PRNumber > 0 {
+		expected = pin.InputHeadSHA
+	}
+	if head != plan.Commit {
+		if plan.Pushed || head != expected {
+			return gitwork.ErrStale
+		}
+		if !plan.Oversized {
+			err = repo.Push(ctx, t, e, pin, plan.Commit)
+			if err != nil && !errors.Is(err, gitwork.ErrOversized) {
+				return err
+			}
+			if errors.Is(err, gitwork.ErrOversized) {
+				plan.Oversized = true
+				if err = p.save(*plan); err != nil {
+					return err
+				}
+			}
+		}
+		if plan.Oversized {
+			head, err = repo.ForkHead(ctx, t, e)
+			if err != nil {
+				return err
+			}
+			if head == expected {
+				plan.Outcome = "BLOCKED"
+				plan.Reason = gitwork.ErrOversized.Error()
+				plan.Summary = plan.Reason
+				plan.Commit = ""
+				return p.save(*plan)
+			}
+			if head != plan.Commit {
+				return gitwork.ErrStale
+			}
+		}
+	}
+	plan.Pushed = true
+	return p.save(*plan)
+}
+
+// Until a remote write can be confirmed, keep the turn pending.
+func (p githubPublisher) Reconcile(ctx context.Context, turn dispatch, a *github.WorkerAccess, progress turnProgress) (PublishReconciliation, error) {
+	_, exists, err := readOptionalFile(p.path(turn.TurnID))
+	if err != nil || exists {
+		return PublishReconciliation{Status: PublishUncertain}, err
+	}
+	return PublishReconciliation{Status: PublishMissing}, nil
+}

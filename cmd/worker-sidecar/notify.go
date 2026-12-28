@@ -240,6 +240,7 @@ func (s *sidecar) acknowledgeTurn(turnID string) acceptOutcome {
 		_ = os.Remove(resultPath)
 		_ = os.Remove(outcomePath)
 		_ = os.Remove(progressPath)
+		_ = os.Remove(filepath.Join(dir, publicationFile))
 		_ = os.Remove(dispatchPath)
 		s.releaseGraceHold(turnID)
 		return acceptOutcome{status: http.StatusNoContent}
@@ -294,6 +295,7 @@ func (s *sidecar) acknowledgeTurn(turnID string) acceptOutcome {
 	_ = os.Remove(resultPath)
 	_ = os.Remove(outcomePath)
 	_ = os.Remove(progressPath)
+	_ = os.Remove(filepath.Join(dir, publicationFile))
 	_ = os.Remove(dispatchPath)
 
 	// Release only this turn's completion grace lease (never another turn's lease).

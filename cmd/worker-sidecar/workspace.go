@@ -15,12 +15,12 @@ var errBusy = errors.New("project still in use")
 
 // A project belongs to one turn even across restarts. Keep the owner outside
 // the disposable checkout and retain it through acknowledgement.
-type workspace struct {
+type workspaceManager struct {
 	root      string
 	processes ProcessManager
 }
 
-func (w workspace) stopped(ctx context.Context, id string) bool {
+func (w workspaceManager) stopped(ctx context.Context, id string) bool {
 	if w.processes == nil {
 		return false
 	}
@@ -28,7 +28,7 @@ func (w workspace) stopped(ctx context.Context, id string) bool {
 	return err == nil && exited
 }
 
-func (w workspace) reusable(ctx context.Context, current string) error {
+func (w workspaceManager) reusable(ctx context.Context, current string) error {
 	data, exists, err := readOptionalFile(filepath.Join(w.root, ".project-turn"))
 	if err != nil {
 		return err
@@ -65,7 +65,7 @@ func (w workspace) reusable(ctx context.Context, current string) error {
 	return errBusy
 }
 
-func (w workspace) prepare(ctx context.Context, turn dispatch, a *github.WorkerAccess, p *turnProgress) error {
+func (w workspaceManager) prepare(ctx context.Context, turn dispatch, a *github.WorkerAccess, p *turnProgress) error {
 	if err := w.reusable(ctx, turn.TurnID); err != nil {
 		return err
 	}
@@ -96,7 +96,7 @@ func (w workspace) prepare(ctx context.Context, turn dispatch, a *github.WorkerA
 }
 
 // Agent output must be durable before discarding a read-only turn.
-func (w workspace) finish(ctx context.Context, turn dispatch) error {
+func (w workspaceManager) finish(ctx context.Context, turn dispatch) error {
 	if !w.stopped(ctx, turn.TurnID) {
 		return errBusy
 	}

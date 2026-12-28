@@ -28,6 +28,7 @@ func main() {
 		Config:      cfg,
 		Gateway:     connectors.Gateway{},
 		Leases:      leases,
+		Publisher:   githubPublisher{root: cfg.WorkspaceDir},
 		Deliverer:   newCallbackDeliverer(cfg.CallbackURL, nil, nil, nil),
 		Interrupter: newOpenHandsInterrupter(defaultAgentServerURL, nil),
 	})

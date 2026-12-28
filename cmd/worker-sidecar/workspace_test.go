@@ -8,7 +8,7 @@ import (
 
 func TestWorkspaceReuse(t *testing.T) {
 	tools := &fakeProcessManager{}
-	w := workspace{t.TempDir(), tools}
+	w := workspaceManager{t.TempDir(), tools}
 	if err := writeFileAtomic(filepath.Join(w.root, ".project-turn"), []byte("old")); err != nil {
 		t.Fatal(err)
 	}

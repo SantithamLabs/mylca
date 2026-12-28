@@ -82,7 +82,7 @@ type sidecarOptions struct {
 }
 
 type sidecar struct {
-	project           *workspace
+	project           *workspaceManager
 	cfg               config.Worker
 	gateway           connectors.Gateway
 	leases            *lease.Manager
@@ -155,7 +155,15 @@ func newSidecar(opts sidecarOptions) (*sidecar, error) {
 		ackGracePeriod = defaultAckGracePeriod
 	}
 	baseCtx, baseCancel := context.WithCancel(context.Background())
+	var project *workspaceManager
+	if opts.Publisher == nil && opts.Agent != nil {
+		opts.Publisher = githubPublisher{root: workspace}
+	}
+	if _, ok := opts.Publisher.(githubPublisher); ok {
+		project = &workspaceManager{root: workspace, processes: opts.Processes}
+	}
 	return &sidecar{
+		project:           project,
 		cfg:               opts.Config,
 		gateway:           opts.Gateway,
 		leases:            leases,
