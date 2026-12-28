@@ -66,6 +66,34 @@ The benchmark warms the connection with one accepted assignment, then times 100 
 2. In the organization webhook's recent deliveries, record the delivery ID, response status and elapsed time. Confirm the Sprite woke and GitHub received `202` within 10 seconds. Keep secrets and payloads out of the timing record.
 3. Trigger a fresh assignment while the router is awake and compare its acknowledgement time with the 100 ms warm target. Redeliver an accepted delivery and verify `200` with a single inbox row for that ID.
 
+## Verify Worker sidecar lifecycle
+
+The `worker-sidecar` test suite runs with plain `go test ./...` using temporary on-disk workspaces, a controlled clock and local HTTP substitutes for the orchestrator callback, Sprites gateway, `sprite-env keep-awake`, GitHub and OpenHands—no live credentials or Sprite are required.
+
+```sh
+devenv shell -- go test ./...
+devenv shell -- go test -race -v ./cmd/worker-sidecar
+```
+
+Reproduce each lifecycle failure scenario directly:
+
+- **Lost acceptance response and retry across restart** (original deadline preserved, one prompt, one publication, duplicate POSTs progress `202` -> `200` -> `410`):
+  ```sh
+  go test -race -v -run '^TestLifecycleLostResponseRetryAcrossRestartAndProgression$' ./cmd/worker-sidecar
+  ```
+- **Restart near deadline with stuck tool and unresponsive Agent Server** (HTTP `/interrupt`, fallback server shutdown, blocked workspace reuse while exit is uncertain, resuming the saved conversation only after recovery):
+  ```sh
+  go test -race -v -run '^TestLifecycleRestartNearDeadlineFallbackShutdownAndConversationResume$' ./cmd/worker-sidecar
+  ```
+- **Interrupted result publication, failed notifications, grace expiry and restart** (orphaned `.tmp-*` cleanup, 1 initial + 3 backoff callback retries all failing, lease release at 2m grace expiry, result retrieval after restart without rerunning):
+  ```sh
+  go test -race -v -run '^TestLifecycleInterruptedPublicationFailedNotificationsGraceExpiryAndRestart$' ./cmd/worker-sidecar
+  ```
+- **Subsequent turn with delayed acknowledgement for a prior turn** (Turn 2 starts once Turn 1's output is durable; late `DELETE` for Turn 1 leaves Turn 2's files and keep-awake lease intact):
+  ```sh
+  go test -race -v -run '^TestLifecycleSubsequentTurnAndDelayedAckIsolation$' ./cmd/worker-sidecar
+  ```
+
 ## Timing and limit overrides
 
 Omit an override to use its default. Integer settings take positive base-10 values. Duration settings use Go duration syntax such as `500ms`, `3m` or `720h`. `LEASE_RENEW_EVERY` must be shorter than `LEASE_TTL`.
