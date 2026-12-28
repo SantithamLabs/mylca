@@ -57,6 +57,8 @@ type Options struct {
 	GitHubAPIBaseURL string
 	// HTTPClient overrides the outbound HTTP client used for Fly/Sprites API calls.
 	HTTPClient *http.Client
+	// SpriteExec overrides remote command execution on Sprites (for tests).
+	SpriteExec SpriteExecFunc
 	// StepSpecs optionally overrides the provisioning step graph (for tests).
 	StepSpecs func(cfg ValidatedConfig) []StepSpec
 	// RegisterRoutes allows higher-level installer features to register additional
@@ -513,6 +515,7 @@ func (s *Server) validCSRFToken(r *http.Request) bool {
 func defaultStepSpecs(_ ValidatedConfig, opts Options) []StepSpec {
 	return []StepSpec{
 		provisionConnectorsStep(opts.GitHubAPIBaseURL, opts.HTTPClient),
+		provisionTemplateStep(opts.SpriteExec),
 	}
 }
 
