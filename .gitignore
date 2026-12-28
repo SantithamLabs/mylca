@@ -7,6 +7,6 @@ devenv.local.yaml
 .DS_Store
 .vscode
 target/
-issues
-
 .venv/
+issues
+installer-issues
