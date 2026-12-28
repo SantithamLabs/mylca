@@ -172,6 +172,8 @@ func (s *Server) terminate(ctx context.Context, stop bool) error {
 	if !stop {
 		var response struct{ Unloaded *int }
 		err = s.Client.call(ctx, conversations+"/unload", struct{}{}, &response)
+		// Unloading drops runtime-only LLM settings even when the server survives.
+		s.Client.bound = LLM{}
 		if err != nil || response.Unloaded == nil {
 			stop = true
 		}

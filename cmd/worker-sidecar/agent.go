@@ -78,6 +78,15 @@ func (a *workerAgent) InspectPrompt(ctx context.Context, turn dispatch, p turnPr
 	result := PromptInspection{ConversationID: p.ConversationID, RunID: turn.TurnID, Status: PromptAbsent}
 	if state.Found {
 		result.Status = PromptRunning
+		if state.NeedsRun {
+			id, err := a.bind(ctx, p.SelectedModel)
+			if err != nil || id != p.ConversationID {
+				return PromptInspection{}, errors.New("cannot rebind interrupted run")
+			}
+			if err = a.server.Client.Resume(ctx, id); err != nil {
+				return PromptInspection{}, err
+			}
+		}
 		if state.Done {
 			result.Status = PromptCompleted
 			result.Output = agentOutput(turn.Mode, state.Output)

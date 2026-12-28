@@ -42,6 +42,7 @@ in
   env.MYLCA_AGENT_SERVER = "${config.devenv.root}/.venv/bin/agent-server";
 
   enterTest = ''
-    go test ./...
+    uv sync --frozen
+    MYLCA_TEST_AGENT_SERVER=1 go test -race -tags=integration ./...
   '';
 }

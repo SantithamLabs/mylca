@@ -134,3 +134,7 @@ devenv shell -- env MYLCA_TEST_AGENT_SERVER=1 go test -v ./internal/openhands
 ```
 
 The standard `devenv shell -- go test ./...` suite uses local fixtures and requires no provider credentials or Python package downloads. The Worker launches the pinned executable from `MYLCA_AGENT_SERVER` (set by devenv) or `agent-server` on the template's PATH. The server binds to loopback on port 8000. Its conversation files and logs live under `/workspace/.context`.
+
+Run `devenv test` for the complete suite. It syncs the frozen environment and runs Go tests with the race detector, integration tag and real Agent Server checks. Local streaming fixtures exercise both OpenAI-compatible and Gemini requests, terminal tool calls, model switching and restart. The tests do not require live provider connections.
+
+The Worker reads `deploy/models.yaml` relative to its launch directory. Set `MYLCA_MODELS` to an absolute catalog path when launching elsewhere. Each selected provider must have one allowed Connector. A PR conversation mention can include `/model <alias>` if its author has current write access.

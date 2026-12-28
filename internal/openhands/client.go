@@ -154,6 +154,7 @@ func (c *Client) Open(ctx context.Context, llm LLM) (string, error) {
 	var r info
 	err = c.call(ctx, conversations, map[string]any{
 		"conversation_id": s.ID,
+		"autotitle":       false,
 		"workspace":       map[string]string{"working_dir": filepath.Join(c.root, "project")},
 		"agent_settings": map[string]any{"llm": llm, "tools": []any{
 			map[string]any{"name": "terminal", "params": map[string]string{"terminal_type": "subprocess"}},
@@ -192,8 +193,8 @@ func (c *Client) Submit(ctx context.Context, id, turn, prompt string) error {
 }
 
 type Inspection struct {
-	Found, Done bool
-	Output      string
+	Found, Done, NeedsRun bool
+	Output                string
 }
 
 type event struct {
@@ -236,6 +237,8 @@ func (c *Client) Inspect(ctx context.Context, id, turn string) (Inspection, erro
 			if ev.Source == "user" && ev.Kind == "MessageEvent" && strings.HasPrefix(text, marker(turn)) {
 				result.Found = true
 				switch status.Status {
+				case "paused", "idle":
+					result.NeedsRun = result.Output == ""
 				case "finished":
 					result.Done = result.Output != ""
 				case "error", "stuck":
@@ -243,6 +246,9 @@ func (c *Client) Inspect(ctx context.Context, id, turn string) (Inspection, erro
 					result.Output = ""
 				}
 				return result, nil
+			}
+			if ev.Source == "user" && ev.Kind == "MessageEvent" && strings.HasPrefix(text, "[mylca turn ") {
+				result.Output = ""
 			}
 			if ev.Source == "agent" && result.Output == "" {
 				if ev.Action.Kind == "FinishAction" {
@@ -280,4 +286,13 @@ func (c *Client) Bind(ctx context.Context, generation uint64, llm LLM) (string, 
 	}
 	c.bound, c.generation = llm, generation
 	return id, nil
+}
+
+// Resume runs a message already in the journal. A capacity rejection or
+// server restart can leave the message saved without an active agent loop.
+func (c *Client) Resume(ctx context.Context, id string) error {
+	if uuid.Validate(id) != nil {
+		return errors.New("invalid conversation ID")
+	}
+	return c.send(ctx, conversations+"/"+id+"/run", struct{}{})
 }
