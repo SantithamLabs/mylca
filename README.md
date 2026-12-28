@@ -56,6 +56,8 @@ devenv shell -- go test -tags=integration -run '^$' -bench '^BenchmarkWebhookWar
 
 The suite sends 12 concurrent copies of one assignment and expects one `202`, eleven `200` responses and one pending row. It restarts the router before consuming the wake, reads the normalized assignment and replays the delivery. It also checks signature and organization filtering, redelivery after a SQLite write failure, and PR invalidation and Worker cleanup identity at acknowledgement and after restart.
 
+The routing tests send signed webhooks through the handler and scheduler and inspect committed SQLite state before Worker dispatch. They cover repository grants, fork retries across a restart, review coalescing and PR closure. One test exits a child process after a turn insert and before commit, then reopens the database and verifies that draining the inbox queues the turn exactly once without another webhook.
+
 The benchmark warms the connection with one accepted assignment, then times 100 sequential requests with distinct delivery IDs per run. Each must return `202` after the SQLite commit. Compare `max-ms` with the 100 ms warm target and check that `at-or-over-100ms` is zero. On an Apple M4 Pro running macOS, three local runs averaged 0.112–0.143 ms per request. The slowest of 300 requests took 0.329 ms.
 
 ### Deployed cold wake (E10)

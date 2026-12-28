@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dkh/mylca/internal/config"
+	"github.com/dkh/mylca/internal/connectors"
 	"github.com/dkh/mylca/internal/store"
 )
 
@@ -20,12 +21,17 @@ type Scheduler struct {
 }
 
 func New(state *store.Store, cfg config.Config) *Scheduler {
+	return NewWithGateway(state, cfg, connectors.Gateway{})
+}
+
+// NewWithGateway uses the supplied Sprite gateway for all GitHub requests.
+func NewWithGateway(state *store.Store, cfg config.Config, gateway connectors.Gateway) *Scheduler {
 	if cfg.ReviewCoalesceWindow == 0 {
 		cfg.ReviewCoalesceWindow = config.DefaultReviewCoalesceWindow
 	}
 	return &Scheduler{
 		state:   state,
-		prepare: router{state: state, cfg: cfg}.prepare,
+		prepare: router{state: state, cfg: cfg, gateway: gateway}.prepare,
 		active:  make(chan struct{}, 1),
 	}
 }

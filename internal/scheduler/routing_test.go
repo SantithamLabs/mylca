@@ -4,112 +4,38 @@ package scheduler
 
 import (
 	"database/sql"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/dkh/mylca/internal/config"
 	"github.com/dkh/mylca/internal/connectors"
 	"github.com/dkh/mylca/internal/github"
+	"github.com/dkh/mylca/internal/testgithub"
 )
 
-const gatewayPrefix = "/v1/gateway/oauth-bot/"
-const discovery = `{"connections":[{"id":"oauth-bot","provider":"github","connection_type":"oauth","gateway_base_url":"http://sprite.internal/v1/gateway/oauth-bot"}]}`
-const upstream = `{"id":12,"name":"current","owner":{"type":"Organization","id":42,"login":"org"},
-	"visibility":"private","default_branch":"trunk","permissions":{"pull":true,"push":false}}`
-const fork = `{"id":44,"name":"current","owner":{"login":"HELPER","id":99},"parent":{"id":12},
-	"visibility":"private","permissions":{"push":true},"default_branch":"trunk"}`
+const (
+	discovery = testgithub.Discovery
+	upstream  = testgithub.Upstream
+	fork      = testgithub.Fork
+)
 
-// Exercise the real SDK and discovery paths without a network or credentials.
 type fixture struct {
-	t          *testing.T
-	db         *sql.DB
-	cfg        config.Config
-	routes     map[string]string
-	calls      []string
-	postStatus int
+	*testgithub.Gateway
+	db *sql.DB
 }
 
 func newFixture(t *testing.T, path string) (*Scheduler, *fixture) {
 	t.Helper()
 	s, db := openScheduler(t, path)
-	f := &fixture{t: t, db: db, postStatus: 202, cfg: config.Config{
-		GitHubBotLogin: "helper", GitHubOrgID: 42, GitHubAPIConnectorID: "oauth-bot", DefaultModel: "configured",
-	}, routes: map[string]string{
-		"list": discovery, "user": `{"login":"Helper","id":99}`,
-		"repositories/12": upstream, "repos/helper/current": fork, "repositories/44": fork,
-		"repos/org/current/issues/1":               `{"number":1,"assignees":[{"login":"other"},{"login":"HELPER"}]}`,
-		"repos/org/current/issues/2":               `{"number":2,"assignees":[{"login":"helper"}]}`,
-		"repos/HELPER/current/git/ref/heads/trunk": `{"ref":"refs/heads/trunk","object":{"sha":"abc"}}`,
-		"repos/HELPER/current/git/commits/abc":     `{"sha":"abc"}`,
-	}}
-	s.prepare = (&router{state: s.state, cfg: f.cfg, gateway: connectors.Gateway{Transport: f}}).prepare
-	return s, f
-}
-
-func (f *fixture) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Scheme != "http" || req.URL.Host != "sprite.internal" || req.Header.Get("Authorization") != "" {
-		f.t.Fatalf("request outside the credential-free gateway: %s", req.URL)
-	}
-	key := strings.TrimPrefix(req.URL.Path, gatewayPrefix)
-	if req.URL.Path == "/v1/gateway/list" {
-		key = "list"
-	} else if key == req.URL.Path {
-		f.t.Fatalf("missing gateway prefix: %s", req.URL)
-	}
-	w := httptest.NewRecorder()
-	w.Header().Set("Content-Type", "application/json")
-	if key == "user/repos" {
-		q := req.URL.Query()
-		if q.Get("visibility") != "public" || q.Get("affiliation") != "collaborator,organization_member" {
-			f.t.Fatalf("wrong grants query: %s", req.URL)
-		}
-		key += "/" + q.Get("page")
-		if key == "user/repos/1" && f.routes["user/repos/2"] != "" {
-			w.Header().Set("Link", `<https://api.github.com/user/repos?page=2>; rel="next"`)
-		}
-	}
-	f.calls = append(f.calls, key)
-	if key == "repos/org/current/forks" && req.Method == "POST" {
-		var body map[string]any
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || len(body) != 0 {
-			f.t.Fatalf("fork body = %v, %v", body, err)
-		}
-		count(f.t, f.db, 1, `SELECT count(*) FROM inbox WHERE processed_at IS NULL AND retry_after IS NOT NULL
+	g := testgithub.New(t)
+	g.BeforeFork = func() {
+		count(t, db, 1, `SELECT count(*) FROM inbox WHERE processed_at IS NULL AND retry_after IS NOT NULL
 			AND json_extract(routing_json,'$.destination') = 'helper/current'
 			AND json_extract(routing_json,'$.phase') = 'requesting'`)
-		if f.postStatus == 0 {
-			return nil, errors.New("lost response with private content")
-		}
-		w.WriteHeader(f.postStatus)
-		fmt.Fprint(w, `{"message":"private content"}`)
-		return w.Result(), nil
 	}
-	body, ok := f.routes[key]
-	if !ok || req.Method != "GET" {
-		f.t.Fatalf("unexpected gateway call %s %s", req.Method, key)
-	}
-	switch body {
-	case "missing":
-		w.WriteHeader(404)
-	case "unavailable":
-		w.WriteHeader(503)
-	case "denied":
-		w.WriteHeader(403)
-	case "redirect":
-		w.Header().Set("Location", "https://api.github.com/user")
-		w.WriteHeader(302)
-	default:
-		fmt.Fprint(w, body)
-	}
-	return w.Result(), nil
+	return NewWithGateway(s.state, g.Config, connectors.Gateway{Transport: g}), &fixture{g, db}
 }
 
 func review(id string) github.Event {
@@ -141,23 +67,23 @@ func TestRouteAssignmentAndReview(t *testing.T) {
 		t.Fatalf("duplicate = %v, %v", inserted, err)
 	}
 	execute(t, f.db, "UPDATE tasks SET state='DORMANT', model_alias='chosen', pr_number=11")
-	f.calls = nil
+	f.Calls = nil
 	record(t, s, assignment("fresh", 1))
 	drain(t, s)
-	if !slices.Contains(f.calls, "repositories/44") || slices.Contains(f.calls, "repos/helper/current") {
-		t.Fatalf("stored fork lookup = %v", f.calls)
+	if !slices.Contains(f.Calls, "repositories/44") || slices.Contains(f.Calls, "repos/helper/current") {
+		t.Fatalf("stored fork lookup = %v", f.Calls)
 	}
 	count(t, f.db, 1, "SELECT count(*) FROM tasks WHERE state='DORMANT' AND pr_number=11 AND model_alias='chosen'")
 	count(t, f.db, 2, "SELECT count(*) FROM turns WHERE mode='CODE'")
 
-	f.calls = nil
+	f.Calls = nil
 	record(t, s, review("review"))
 	drain(t, s)
 	execute(t, f.db, "UPDATE tasks SET state='DORMANT', model_alias='chosen' WHERE pr_number=7")
 	record(t, s, review("again"))
 	drain(t, s)
-	if !slices.Equal(f.calls, []string{"list", "user", "repositories/12", "list", "user", "repositories/12"}) {
-		t.Fatalf("review requests made unexpected calls: %v", f.calls)
+	if !slices.Equal(f.Calls, []string{"list", "user", "repositories/12", "list", "user", "repositories/12"}) {
+		t.Fatalf("review requests made unexpected calls: %v", f.Calls)
 	}
 	count(t, f.db, 1, "SELECT count(*) FROM tasks WHERE pr_number=7 AND pr_base_ref='release' AND fork_repo_id IS NULL AND model_alias='chosen'")
 	count(t, f.db, 2, `SELECT count(*) FROM turns WHERE mode='REVIEW' AND ready_after=queued_at
@@ -179,8 +105,8 @@ func TestIgnoreOtherTargets(t *testing.T) {
 		record(t, s, event)
 	}
 	drain(t, s)
-	if len(f.calls) != 0 {
-		t.Fatalf("ignored events contacted gateway: %v", f.calls)
+	if len(f.Calls) != 0 {
+		t.Fatalf("ignored events contacted gateway: %v", f.Calls)
 	}
 	count(t, f.db, 4, "SELECT count(*) FROM inbox WHERE processed_at IS NOT NULL")
 	count(t, f.db, 0, "SELECT count(*) FROM tasks")
@@ -198,17 +124,17 @@ func TestExplicitPublicGrant(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s, f := newFixture(t, t.TempDir()+"/state.db")
-			f.routes["repositories/12"] = strings.Replace(upstream, "private", "public", 1)
-			f.routes["repos/helper/current"] = strings.Replace(fork, "private", "public", 1)
-			f.routes["user/repos/1"] = `[{"id":55,"name":"current"}]`
-			f.routes["user/repos/2"] = test.page2
+			f.SetRoute("repositories/12", strings.Replace(upstream, "private", "public", 1))
+			f.SetRoute("repos/helper/current", strings.Replace(fork, "private", "public", 1))
+			f.SetRoute("user/repos/1", `[{"id":55,"name":"current"}]`)
+			f.SetRoute("user/repos/2", test.page2)
 			record(t, s, assignment("public", 1))
 			drain(t, s)
 			count(t, f.db, test.queued, "SELECT count(*) FROM tasks")
 			count(t, f.db, test.queued, "SELECT count(*) FROM turns")
 			count(t, f.db, test.pending, "SELECT count(*) FROM inbox WHERE processed_at IS NULL")
-			if !slices.Contains(f.calls, "user/repos/2") || (test.queued == 0 && slices.Contains(f.calls, "repos/helper/current")) {
-				t.Fatalf("public grant calls: %v", f.calls)
+			if !slices.Contains(f.Calls, "user/repos/2") || (test.queued == 0 && slices.Contains(f.Calls, "repos/helper/current")) {
+				t.Fatalf("public grant calls: %v", f.Calls)
 			}
 		})
 	}
@@ -218,7 +144,7 @@ func TestForkCreationAndReadiness(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		path := t.TempDir() + "/state.db"
 		s, f := newFixture(t, path)
-		f.routes["repos/helper/current"] = "missing"
+		f.SetRoute("repos/helper/current", "missing")
 		record(t, s, assignment("a", 1))
 		record(t, s, assignment("b", 2))
 		record(t, s, review("unrelated"))
@@ -227,34 +153,34 @@ func TestForkCreationAndReadiness(t *testing.T) {
 			AND json_extract(routing_json,'$.phase')='accepted'`)
 		count(t, f.db, 1, "SELECT count(*) FROM tasks WHERE pr_number=7")
 		count(t, f.db, 0, "SELECT count(*) FROM turns WHERE mode='CODE'")
-		if !slices.Contains(f.calls, "repos/org/current/forks") {
+		if !slices.Contains(f.Calls, "repos/org/current/forks") {
 			t.Fatal("fork not requested")
 		}
 		if err := s.state.Close(); err != nil {
 			t.Fatal(err)
 		}
 		s, f = newFixture(t, path)
-		f.routes["repos/helper/current"] = "missing"
+		f.SetRoute("repos/helper/current", "missing")
 		drain(t, s)
-		if len(f.calls) != 0 {
-			t.Fatalf("early retry: %v", f.calls)
+		if len(f.Calls) != 0 {
+			t.Fatalf("early retry: %v", f.Calls)
 		}
 		time.Sleep(time.Second)
 		drain(t, s)
-		f.routes["repos/helper/current"] = fork
-		f.routes["repos/HELPER/current/git/ref/heads/trunk"] = "missing"
+		f.SetRoute("repos/helper/current", fork)
+		f.SetRoute("repos/HELPER/current/git/ref/heads/trunk", "missing")
 		time.Sleep(time.Second)
 		drain(t, s)
-		f.routes["repos/HELPER/current/git/ref/heads/trunk"] = `{"ref":"refs/heads/trunk","object":{"sha":"abc"}}`
-		f.routes["repos/HELPER/current/git/commits/abc"] = "missing"
+		f.SetRoute("repos/HELPER/current/git/ref/heads/trunk", `{"ref":"refs/heads/trunk","object":{"sha":"abc"}}`)
+		f.SetRoute("repos/HELPER/current/git/commits/abc", "missing")
 		time.Sleep(time.Second)
 		drain(t, s)
 		count(t, f.db, 0, "SELECT count(*) FROM tasks WHERE issue_number IS NOT NULL")
-		f.routes["repos/HELPER/current/git/commits/abc"] = `{"sha":"abc"}`
-		f.routes["repos/org/current/issues/2"] = `{"number":2,"assignees":[]}`
+		f.SetRoute("repos/HELPER/current/git/commits/abc", `{"sha":"abc"}`)
+		f.SetRoute("repos/org/current/issues/2", `{"number":2,"assignees":[]}`)
 		time.Sleep(time.Second)
 		drain(t, s)
-		if slices.Contains(f.calls, "repos/org/current/forks") {
+		if slices.Contains(f.Calls, "repos/org/current/forks") {
 			t.Fatal("repeated creation after 202")
 		}
 		count(t, f.db, 1, "SELECT count(*) FROM tasks WHERE issue_number=1 AND fork_repo_id=44")
@@ -279,15 +205,15 @@ func TestConnectorFailsClosed(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s, f := newFixture(t, t.TempDir()+"/state.db")
-			f.routes[test.key] = test.response
+			f.SetRoute(test.key, test.response)
 			record(t, s, review("request"))
 			drain(t, s)
 			want := []string{"list"}
 			if test.key == "user" {
 				want = append(want, "user")
 			}
-			if !slices.Equal(f.calls, want) {
-				t.Fatalf("gateway calls: %v", f.calls)
+			if !slices.Equal(f.Calls, want) {
+				t.Fatalf("gateway calls: %v", f.Calls)
 			}
 			count(t, f.db, 1, "SELECT count(*) FROM inbox WHERE processed_at IS NULL AND routing_json LIKE '%connector%'")
 			count(t, f.db, 0, "SELECT count(*) FROM tasks")
@@ -311,14 +237,14 @@ func TestRejectIneligibleRepositories(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s, f := newFixture(t, t.TempDir()+"/state.db")
-			f.routes[test.key] = test.response
+			f.SetRoute(test.key, test.response)
 			record(t, s, assignment("no", 1))
 			drain(t, s)
 			count(t, f.db, 1, `SELECT count(*) FROM inbox WHERE processed_at IS NOT NULL
 				AND json_extract(routing_json,'$.phase')='blocked' AND json_extract(routing_json,'$.reason') != ''`)
 			count(t, f.db, 0, "SELECT count(*) FROM tasks")
 			count(t, f.db, 0, "SELECT count(*) FROM turns")
-			if slices.Contains(f.calls, "repos/org/current/forks") {
+			if slices.Contains(f.Calls, "repos/org/current/forks") {
 				t.Fatal("tried to create a fork for a rejected assignment")
 			}
 		})
@@ -338,27 +264,27 @@ func TestForkRequestRecovery(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, f := newFixture(t, t.TempDir()+"/state.db")
-				f.routes["repos/helper/current"] = "missing"
-				f.postStatus = test.status
+				f.SetRoute("repos/helper/current", "missing")
+				f.PostStatus = test.status
 				record(t, s, assignment("request", 1))
 				drain(t, s)
 				count(t, f.db, 0, "SELECT count(*) FROM tasks")
 				count(t, f.db, 0, "SELECT count(*) FROM turns")
 				count(t, f.db, 1, `SELECT count(*) FROM inbox WHERE routing_json NOT LIKE '%private content%'
 					AND json_extract(routing_json,'$.phase')='`+test.phase+`'`)
-				f.calls = nil
+				f.Calls = nil
 				time.Sleep(time.Minute)
 				if test.status == 403 {
 					drain(t, s)
-					if len(f.calls) != 0 {
+					if len(f.Calls) != 0 {
 						t.Fatal("retried a policy denial")
 					}
 					record(t, s, assignment("fresh", 1))
 				}
-				f.routes["repos/helper/current"] = fork
+				f.SetRoute("repos/helper/current", fork)
 				drain(t, s)
-				if !slices.Contains(f.calls, "repos/helper/current") || slices.Contains(f.calls, "repos/org/current/forks") {
-					t.Fatalf("did not reconcile recorded destination: %v", f.calls)
+				if !slices.Contains(f.Calls, "repos/helper/current") || slices.Contains(f.Calls, "repos/org/current/forks") {
+					t.Fatalf("did not reconcile recorded destination: %v", f.Calls)
 				}
 				count(t, f.db, 1, "SELECT count(*) FROM turns WHERE mode='CODE'")
 			})
@@ -369,12 +295,12 @@ func TestForkRequestRecovery(t *testing.T) {
 func TestSharedForkWithOneUnavailableIssue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, f := newFixture(t, t.TempDir()+"/state.db")
-		f.routes["repos/helper/current"] = "missing"
+		f.SetRoute("repos/helper/current", "missing")
 		record(t, s, assignment("a", 1))
 		record(t, s, assignment("b", 2))
 		drain(t, s)
-		f.routes["repos/org/current/issues/1"] = "unavailable"
-		f.routes["repos/helper/current"] = fork
+		f.SetRoute("repos/org/current/issues/1", "unavailable")
+		f.SetRoute("repos/helper/current", fork)
 		time.Sleep(time.Second)
 		drain(t, s)
 		count(t, f.db, 1, "SELECT count(*) FROM inbox WHERE delivery_id='a' AND processed_at IS NULL")
@@ -386,14 +312,14 @@ func TestStoredForkCannotBeReplaced(t *testing.T) {
 	s, f := newFixture(t, t.TempDir()+"/state.db")
 	record(t, s, assignment("a", 1))
 	drain(t, s)
-	f.calls = nil
-	f.routes["repositories/44"] = "missing"
-	f.routes["repos/helper/current"] = strings.Replace(fork, "44", "45", 1)
+	f.Calls = nil
+	f.SetRoute("repositories/44", "missing")
+	f.SetRoute("repos/helper/current", strings.Replace(fork, "44", "45", 1))
 	record(t, s, assignment("b", 1))
 	drain(t, s)
 	count(t, f.db, 1, "SELECT count(*) FROM tasks WHERE fork_repo_id=44")
 	count(t, f.db, 1, "SELECT count(*) FROM turns")
-	if slices.Contains(f.calls, "repos/helper/current") || slices.Contains(f.calls, "repos/org/current/forks") {
-		t.Fatalf("attempted to replace stored fork: %v", f.calls)
+	if slices.Contains(f.Calls, "repos/helper/current") || slices.Contains(f.Calls, "repos/org/current/forks") {
+		t.Fatalf("attempted to replace stored fork: %v", f.Calls)
 	}
 }
