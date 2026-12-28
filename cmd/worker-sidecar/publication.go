@@ -27,8 +27,8 @@ type proposal struct {
 
 type publication struct {
 	github.Publication
-	Reason                  string
-	Oversized, Pushed, Sent bool
+	Reason                               string
+	Oversized, Pushed, Sent, MissingOnce bool
 }
 
 func (p githubPublisher) path(id string) string {
@@ -51,6 +51,9 @@ func (p githubPublisher) plan(ctx context.Context, turn dispatch, progress turnP
 	if ok {
 		if json.Unmarshal(raw, &plan) != nil || plan.TurnID != turn.TurnID {
 			return plan, github.Denied("invalid publication record")
+		}
+		if plan.Sent {
+			return plan, errors.New("publication needs reconciliation")
 		}
 		return plan, nil
 	}
@@ -211,11 +214,40 @@ func (p githubPublisher) push(ctx context.Context, repo *gitwork.Session, t gith
 	return p.save(*plan)
 }
 
-// Until a remote write can be confirmed, keep the turn pending.
+// The dispatch and input pin are durable before the journal is created.
+// With no API attempt yet, publish resumes at the fork ref comparison.
 func (p githubPublisher) Reconcile(ctx context.Context, turn dispatch, a *github.WorkerAccess, progress turnProgress) (PublishReconciliation, error) {
-	_, exists, err := readOptionalFile(p.path(turn.TurnID))
-	if err != nil || exists {
-		return PublishReconciliation{Status: PublishUncertain}, err
+	missing := PublishReconciliation{Status: PublishMissing}
+	var pending PublishReconciliation
+	raw, exists, err := readOptionalFile(p.path(turn.TurnID))
+	if err != nil {
+		return pending, err
 	}
-	return PublishReconciliation{Status: PublishMissing}, nil
+	if !exists {
+		return missing, nil
+	}
+	var plan publication
+	if json.Unmarshal(raw, &plan) != nil || plan.TurnID != turn.TurnID || progress.Target == nil {
+		return pending, errors.New("invalid publication journal")
+	}
+	if !plan.Sent {
+		return missing, nil
+	}
+	id, err := a.API.Find(ctx, *progress.Target, turn.Event, plan.Publication)
+	if err != nil {
+		return pending, err
+	}
+	if id > 0 {
+		outcome, err := plan.result(turn, id)
+		return PublishReconciliation{Status: PublishConfirmed, Outcome: outcome}, err
+	}
+	// Allow for delayed visibility. Require two complete, separated reads
+	// before retrying, then repeat all eligibility and ref checks in Publish.
+	if !plan.MissingOnce {
+		plan.MissingOnce = true
+		return pending, p.save(plan)
+	}
+	plan.Sent = false
+	plan.MissingOnce = false
+	return missing, p.save(plan)
 }

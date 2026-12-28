@@ -85,3 +85,99 @@ func (api *API) matchesReview(r *gh.PullRequestReview, p Publication) bool {
 	}
 	return r.GetID() > 0 && r.GetCommitID() == p.Commit && r.GetState() == state && api.isBot(r.GetUser()) && p.marked(r.GetBody())
 }
+
+// Find searches only the intended conversation. A submitted review may
+// already have consumed the request, so perform this read before requiring
+// fresh authorization for another write. Incomplete reads are never misses.
+func (api *API) Find(ctx context.Context, t TurnContext, e Event, p Publication) (int64, error) {
+	u, err := api.VerifyUpstream(ctx, e.RepoID)
+	if err != nil {
+		return 0, err
+	}
+	if u.ID != t.Upstream.ID || u.Visibility != t.Upstream.Visibility {
+		return 0, Denied("target changed")
+	}
+	n := e.PRNumber
+	switch p.Outcome {
+	case "PUSHED":
+		var prs []*gh.PullRequest
+		if n > 0 {
+			pr, _, err := api.client.PullRequests.Get(ctx, u.Owner, u.Name, n)
+			if err != nil || pr.GetNumber() != n {
+				return 0, errUnconfirmed
+			}
+			prs = []*gh.PullRequest{pr}
+		} else {
+			prs, err = pages(func(o *gh.ListOptions) ([]*gh.PullRequest, *gh.Response, error) {
+				return api.client.PullRequests.List(ctx, u.Owner, u.Name, &gh.PullRequestListOptions{State: "all", Head: t.Fork.Owner + ":" + t.Branch, Base: t.Base, ListOptions: *o})
+			})
+			if err != nil {
+				return 0, err
+			}
+		}
+		for _, pr := range prs {
+			if api.matchesPR(pr, t, e, p) {
+				return int64(pr.GetNumber()), nil
+			}
+			if api.isBot(pr.GetUser()) && p.marked(pr.GetBody()) {
+				return 0, errUnconfirmed
+			}
+		}
+	case "COMMENT", "REQUEST_CHANGES":
+		reviews, err := pages(func(o *gh.ListOptions) ([]*gh.PullRequestReview, *gh.Response, error) {
+			return api.client.PullRequests.ListReviews(ctx, u.Owner, u.Name, n, o)
+		})
+		if err != nil {
+			return 0, err
+		}
+		for _, r := range reviews {
+			if api.matchesReview(r, p) {
+				return r.GetID(), nil
+			}
+			if api.isBot(r.GetUser()) && p.marked(r.GetBody()) {
+				return 0, errUnconfirmed
+			}
+		}
+	case "REPLIED":
+		if e.Comment == nil {
+			return 0, errUnconfirmed
+		}
+		if root := e.Comment.ThreadRootID; root > 0 {
+			comments, err := pages(func(o *gh.ListOptions) ([]*gh.PullRequestComment, *gh.Response, error) {
+				return api.client.PullRequests.ListComments(ctx, u.Owner, u.Name, n, &gh.PullRequestListCommentsOptions{ListOptions: *o})
+			})
+			if err != nil {
+				return 0, err
+			}
+			for _, c := range comments {
+				if api.isBot(c.GetUser()) && p.marked(c.GetBody()) {
+					if c.GetInReplyTo() != root || c.GetID() <= 0 {
+						return 0, errUnconfirmed
+					}
+					return c.GetID(), nil
+				}
+			}
+			return 0, nil
+		}
+		fallthrough
+	case "NO_CHANGES", "BLOCKED":
+		if n == 0 {
+			n = e.IssueNumber
+		}
+		comments, err := api.conversation(ctx, u, n)
+		if err != nil {
+			return 0, err
+		}
+		for _, c := range comments {
+			if api.isBot(c.GetUser()) && p.marked(c.GetBody()) {
+				if c.GetID() <= 0 {
+					return 0, errUnconfirmed
+				}
+				return c.GetID(), nil
+			}
+		}
+	default:
+		return 0, errUnconfirmed
+	}
+	return 0, nil
+}
