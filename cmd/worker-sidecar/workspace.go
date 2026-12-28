@@ -70,8 +70,17 @@ func (w workspaceManager) prepare(ctx context.Context, turn dispatch, a *github.
 		return err
 	}
 	target, err := a.API.LoadTurn(ctx, turn.Mode, turn.Event)
+	if err != nil && len(turn.Event.CIFailures) > 0 {
+		return github.ErrSkipRepair
+	}
 	if err != nil {
 		return err
+	}
+	if len(turn.Event.CIFailures) > 0 {
+		target.Repair, err = a.API.Repair(ctx, turn.Event, target)
+		if err != nil {
+			return err
+		}
 	}
 	repo, err := gitwork.New(ctx, w.root, a.GitBaseURL)
 	if err != nil {

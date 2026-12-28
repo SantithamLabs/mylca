@@ -12,6 +12,7 @@ import (
 // TurnContext contains only the target and text needed by the Worker.
 // Repository names come from numeric lookups, never from the delivery.
 type TurnContext struct {
+	Repair                *RepairContext `json:",omitempty"`
 	Upstream, Fork        Repository
 	Base, Branch, HeadSHA string
 	Title, Body, Review   string

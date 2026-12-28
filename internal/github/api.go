@@ -15,9 +15,10 @@ import (
 
 // API is scoped to a freshly discovered OAuth connection and verified bot.
 type API struct {
-	client *gh.Client
-	bot    *gh.User
-	orgID  int64
+	gateway connectors.Gateway
+	client  *gh.Client
+	bot     *gh.User
+	orgID   int64
 }
 
 // Denied identifies a confirmed eligibility failure. Other failures leave
@@ -84,7 +85,7 @@ func verifyBot(ctx context.Context, gateway connectors.Gateway, base, login stri
 	if !strings.EqualFold(bot.GetLogin(), login) {
 		return nil, errors.New("GitHub connector account mismatch")
 	}
-	return &API{client: client, bot: bot, orgID: orgID}, nil
+	return &API{gateway: gateway, client: client, bot: bot, orgID: orgID}, nil
 }
 
 type Repository struct {

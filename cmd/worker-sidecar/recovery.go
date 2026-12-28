@@ -453,7 +453,11 @@ func (s *sidecar) runWorkflow(
 			if checkStopped() || ctx.Err() != nil {
 				return
 			}
-			outcomeBytes, err = marshalFailureResult(turn, resultStatusFailed, "cannot verify or prepare GitHub target")
+			if errors.Is(err, github.ErrSkipRepair) {
+				outcomeBytes, err = json.Marshal(turnResult{TurnID: turn.TurnID, Mode: "CODE", Status: resultStatusCompleted, Outcome: "SKIPPED", PRNumber: turn.Event.PRNumber, Reason: github.ErrSkipRepair.Error()})
+			} else {
+				outcomeBytes, err = marshalFailureResult(turn, resultStatusFailed, "cannot verify or prepare GitHub target")
+			}
 			if err != nil || writeFileAtomic(outcomePath, outcomeBytes) != nil {
 				return
 			}

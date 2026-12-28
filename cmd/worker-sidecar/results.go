@@ -131,6 +131,10 @@ func validateTurnResult(turn dispatch, res turnResult) error {
 			if !commitSHAPattern.MatchString(res.PushedSHA) {
 				return errors.New("CODE PUSHED outcome requires 40-char lowercase hex pushed_sha")
 			}
+		case "SKIPPED":
+			if res.CIRepairRan || res.PRNumber <= 0 || res.PushedSHA != "" || res.CommentID != 0 || res.Reason == "" {
+				return errors.New("invalid skipped repair")
+			}
 		case "NO_CHANGES":
 			if res.PushedSHA != "" {
 				return errors.New("CODE NO_CHANGES outcome cannot include pushed_sha")
