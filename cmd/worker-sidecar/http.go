@@ -22,7 +22,24 @@ func (s *sidecar) Handler() http.Handler {
 		}
 		http.Error(w, "turn not found", http.StatusNotFound)
 	}
-	mux.HandleFunc("GET "+turnsPath+"/{turn_id}/result", unknownTurn)
+	mux.HandleFunc("GET "+turnsPath+"/{turn_id}/result", func(w http.ResponseWriter, r *http.Request) {
+		turnID := r.PathValue("turn_id")
+		if !validTurnID(turnID) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		out := s.getTurnResult(turnID)
+		switch out.status {
+		case http.StatusAccepted:
+			w.WriteHeader(http.StatusAccepted)
+		case http.StatusOK:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(out.body)
+		default:
+			http.Error(w, out.errMsg, out.status)
+		}
+	})
 	mux.HandleFunc("DELETE "+turnsPath+"/{turn_id}", unknownTurn)
 	mux.HandleFunc("POST "+turnsPath+"/{turn_id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		turnID := r.PathValue("turn_id")

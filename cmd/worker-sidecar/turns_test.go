@@ -471,7 +471,7 @@ func TestStoredFixturesForCompletedAndAcknowledgedTurns(t *testing.T) {
 	// Fixture 1: Completed turn with dispatch.json + result.json.
 	completed := sampleDispatch("turn-completed", "CODE", pastDeadline)
 	completedDir := filepath.Join(workspace, ".turns", completed.TurnID)
-	storedResult := `{"turn_id":"turn-completed","mode":"CODE","status":"COMPLETED","pr_number":7,"pushed_sha":"abc123"}`
+	storedResult := `{"turn_id":"turn-completed","mode":"CODE","status":"COMPLETED","outcome":"PUSHED","pr_number":7,"pushed_sha":"0123456789abcdef0123456789abcdef01234567"}`
 	if err := writeFileAtomic(filepath.Join(completedDir, "dispatch.json"), []byte(mustJSON(t, completed))); err != nil {
 		t.Fatal(err)
 	}

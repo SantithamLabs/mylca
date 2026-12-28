@@ -133,6 +133,9 @@ func (s *sidecar) Recover(ctx context.Context) error {
 		}
 		dir := filepath.Join(s.turnsDir, name)
 
+		// Remove any orphaned temporary files from interrupted writes before crash.
+		cleanupTempFiles(dir)
+
 		// Completed and acknowledged turns stay permanently finished.
 		if _, exists, err := readOptionalFile(filepath.Join(dir, ackFileName)); err != nil {
 			return fmt.Errorf("read ack for %s: %w", name, err)
@@ -170,8 +173,12 @@ func (s *sidecar) Recover(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("read outcome for %s: %w", name, err)
 		}
-		if outcomeExists && !json.Valid(outcomeBytes) {
-			return fmt.Errorf("corrupt stored outcome for %s", name)
+		if outcomeExists {
+			validated, err := validateAndMarshalResult(turn, outcomeBytes)
+			if err != nil {
+				return fmt.Errorf("invalid stored outcome for %s: %w", name, err)
+			}
+			outcomeBytes = validated
 		}
 
 		unfinished = append(unfinished, pendingTurn{
@@ -727,16 +734,14 @@ func (s *sidecar) runWorkflow(
 				}
 				switch rec.Status {
 				case PublishConfirmed:
-					if !json.Valid(rec.Outcome) {
-						if !s.waitRetry(ctx) {
-							if checkStopped() {
-								return
-							}
+					validated, valErr := validateAndMarshalResult(turn, rec.Outcome)
+					if valErr != nil {
+						validated, valErr = marshalFailureResult(turn, resultStatusFailed, "invalid turn outcome")
+						if valErr != nil {
 							return
 						}
-						continue
 					}
-					outcomeBytes = rec.Outcome
+					outcomeBytes = validated
 					if err := writeFileAtomic(outcomePath, outcomeBytes); err != nil {
 						return
 					}
@@ -760,7 +765,7 @@ func (s *sidecar) runWorkflow(
 			}
 
 			out, err := s.publisher.Publish(ctx, turn, access, progress)
-			if err != nil || !json.Valid(out) {
+			if err != nil {
 				if checkStopped() {
 					return
 				}
@@ -779,7 +784,14 @@ func (s *sidecar) runWorkflow(
 				continue
 			}
 
-			outcomeBytes = out
+			validated, valErr := validateAndMarshalResult(turn, out)
+			if valErr != nil {
+				validated, valErr = marshalFailureResult(turn, resultStatusFailed, "invalid turn outcome")
+				if valErr != nil {
+					return
+				}
+			}
+			outcomeBytes = validated
 			if err := writeFileAtomic(outcomePath, outcomeBytes); err != nil {
 				return
 			}
@@ -829,10 +841,14 @@ func (s *sidecar) deliverDurableOutcome(ctx context.Context, turn dispatch, dir 
 		return
 	}
 	if !exists {
-		if err := writeFileAtomic(resultPath, outcomeBytes); err != nil {
+		validated, err := validateAndMarshalResult(turn, outcomeBytes)
+		if err != nil {
 			return
 		}
-		existing = outcomeBytes
+		if err := writeFileAtomic(resultPath, validated); err != nil {
+			return
+		}
+		existing = validated
 	}
 	if s.deliverer != nil && ctx.Err() == nil {
 		_ = s.deliverer.Deliver(ctx, turn.TurnID, existing)

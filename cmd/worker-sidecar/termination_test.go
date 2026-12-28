@@ -342,7 +342,7 @@ func TestStuckToolBlocksReuseAndWithholdsResultUntilExitConfirmed(t *testing.T) 
 	if err != nil {
 		t.Fatalf("missing result.json after confirmed termination: %v", err)
 	}
-	var res terminationFailureResult
+	var res turnResult
 	if err := json.Unmarshal(raw, &res); err != nil || res.Status != "CANCELLED" || res.TurnID != turn.TurnID {
 		t.Fatalf("unexpected termination result: %s, %v", raw, err)
 	}
@@ -453,7 +453,7 @@ func TestUnresponsiveAgentServerFallbackStopAndRestartBeforeNextTurn(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	var res terminationFailureResult
+	var res turnResult
 	if err := json.Unmarshal(raw, &res); err != nil || res.Status != "TIMED_OUT" {
 		t.Fatalf("turn1 result = %s, want TIMED_OUT", raw)
 	}
@@ -581,7 +581,7 @@ func TestRestartNearExpiryPreservesOriginalDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var res terminationFailureResult
+	var res turnResult
 	if err := json.Unmarshal(raw, &res); err != nil || res.Status != "TIMED_OUT" {
 		t.Fatalf("result = %s, want TIMED_OUT", raw)
 	}
@@ -601,7 +601,7 @@ func TestRepeatedCancellationAndOldCancelDuringLaterTurn(t *testing.T) {
 
 	t1 := sampleDispatch("turn-1-completed", "CODE", fixedTestNow.Add(-5*time.Minute))
 	t1Dir := seedTurnOnDisk(t, workspace, t1, &turnProgress{Phase: phaseOutcomeStored}, "")
-	t1Result := `{"turn_id":"turn-1-completed","mode":"CODE","status":"COMPLETED","pr_number":7}`
+	t1Result := `{"turn_id":"turn-1-completed","mode":"CODE","status":"COMPLETED","outcome":"PUSHED","pr_number":7,"pushed_sha":"0123456789abcdef0123456789abcdef01234567"}`
 	if err := writeFileAtomic(filepath.Join(t1Dir, resultFileName), []byte(t1Result)); err != nil {
 		t.Fatal(err)
 	}
@@ -723,7 +723,7 @@ func TestRepeatedCancellationAndOldCancelDuringLaterTurn(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("post-completion cancel = %d, want 200", rec.Code)
 	}
-	var res terminationFailureResult
+	var res turnResult
 	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || res.Status != "CANCELLED" {
 		t.Fatalf("post-completion cancel body = %q", rec.Body.String())
 	}

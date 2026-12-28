@@ -111,13 +111,6 @@ type serverRestartState struct {
 	StoppedAt      time.Time `json:"stopped_at"`
 }
 
-type terminationFailureResult struct {
-	TurnID string `json:"turn_id"`
-	Mode   string `json:"mode"`
-	Status string `json:"status"`
-	Error  string `json:"error"`
-}
-
 // activeRun tracks the single in-flight turn so deadline timers and private
 // /cancel requests can stop renewal and trigger confirmed termination.
 type activeRun struct {
@@ -431,21 +424,16 @@ func (s *sidecar) confirmTermination(ctx context.Context, run *activeRun, progre
 
 	// Termination confirmed: record durable failure outcome, publish result.json,
 	// deliver notification, release lease, and unlock the workspace.
-	status := "CANCELLED"
+	status := resultStatusCancelled
 	errMsg := "turn cancelled"
 	if reason == reasonExpired {
-		status = "TIMED_OUT"
+		status = resultStatusTimedOut
 		errMsg = "turn deadline exceeded"
 		if serverStopped || run.serverStop {
 			errMsg = "turn deadline exceeded after agent server shutdown"
 		}
 	}
-	outcomeBytes, err := json.Marshal(terminationFailureResult{
-		TurnID: run.turn.TurnID,
-		Mode:   run.turn.Mode,
-		Status: status,
-		Error:  errMsg,
-	})
+	outcomeBytes, err := marshalFailureResult(run.turn, status, errMsg)
 	if err == nil {
 		if writeFileAtomic(filepath.Join(run.dir, outcomeFileName), outcomeBytes) == nil {
 			s.deliverDurableOutcome(ctx, run.turn, run.dir, outcomeBytes)

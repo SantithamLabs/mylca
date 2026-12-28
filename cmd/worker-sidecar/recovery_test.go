@@ -96,7 +96,25 @@ func (p *fakePublisher) Publish(ctx context.Context, turn dispatch, access *gith
 	if fn != nil {
 		return fn(ctx, turn, access, progress)
 	}
-	return json.RawMessage(`{"turn_id":"` + turn.TurnID + `","mode":"` + turn.Mode + `","status":"COMPLETED","pr_number":7,"pushed_sha":"deadbeef"}`), nil
+	res := turnResult{
+		TurnID:   turn.TurnID,
+		Mode:     turn.Mode,
+		Status:   resultStatusCompleted,
+		PRNumber: 7,
+	}
+	switch turn.Mode {
+	case "CODE":
+		res.Outcome = "PUSHED"
+		res.PushedSHA = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+	case "REVIEW":
+		res.Outcome = "COMMENT"
+	case "REPLY":
+		res.Outcome = "REPLIED"
+	case "NOTICE":
+		res.Outcome = "NOTIFIED"
+	}
+	b, _ := json.Marshal(res)
+	return b, nil
 }
 
 func (p *fakePublisher) counts() (reconcile, publish int) {
@@ -466,7 +484,7 @@ func TestRecoverDuringGitHubPublication(t *testing.T) {
 			AgentOutput:    json.RawMessage(`{"branch":"mylca/issue-7"}`),
 		}, "")
 
-		confirmedOutcome := `{"turn_id":"turn-pub-confirmed","mode":"CODE","status":"COMPLETED","pr_number":19,"pushed_sha":"112233"}`
+		confirmedOutcome := `{"turn_id":"turn-pub-confirmed","mode":"CODE","status":"COMPLETED","outcome":"PUSHED","pr_number":19,"pushed_sha":"1122334455667788990011223344556677889900"}`
 		agent := &fakeAgent{}
 		pub := &fakePublisher{
 			reconcileFn: func(_ context.Context, _ dispatch, access *github.WorkerAccess, _ turnProgress) (PublishReconciliation, error) {
@@ -548,7 +566,7 @@ func TestRecoverDuringGitHubPublication(t *testing.T) {
 				}
 				return PublishReconciliation{
 					Status:  PublishConfirmed,
-					Outcome: json.RawMessage(`{"turn_id":"turn-notice-pub","mode":"NOTICE","status":"COMPLETED"}`),
+					Outcome: json.RawMessage(`{"turn_id":"turn-notice-pub","mode":"NOTICE","status":"COMPLETED","outcome":"NOTIFIED","pr_number":7}`),
 				}, nil
 			},
 		}
@@ -571,7 +589,7 @@ func TestRecoverAfterOutcomePersistence(t *testing.T) {
 	workspace := t.TempDir()
 	deadline := fixedTestNow.Add(15 * time.Minute)
 	turn := sampleDispatch("turn-outcome-durable", "CODE", deadline)
-	durableOutcome := `{"turn_id":"turn-outcome-durable","mode":"CODE","status":"COMPLETED","pr_number":12,"pushed_sha":"cafe01"}`
+	durableOutcome := `{"turn_id":"turn-outcome-durable","mode":"CODE","status":"COMPLETED","outcome":"PUSHED","pr_number":12,"pushed_sha":"cafe01cafe01cafe01cafe01cafe01cafe01cafe"}`
 	dir := seedTurnOnDisk(t, workspace, turn, &turnProgress{Phase: phaseOutcomeStored}, durableOutcome)
 
 	// Gateway is down to prove resuming result delivery needs no GitHub/agent calls.
@@ -691,7 +709,7 @@ func TestRecoverLeavesCompletedAndAcknowledgedTurnsFinished(t *testing.T) {
 	// Completed turn
 	comp := sampleDispatch("turn-finished-comp", "CODE", past)
 	compDir := seedTurnOnDisk(t, workspace, comp, &turnProgress{Phase: phaseOutcomeStored}, "")
-	compResult := `{"turn_id":"turn-finished-comp","mode":"CODE","status":"COMPLETED"}`
+	compResult := `{"turn_id":"turn-finished-comp","mode":"CODE","status":"COMPLETED","outcome":"NO_CHANGES"}`
 	if err := writeFileAtomic(filepath.Join(compDir, resultFileName), []byte(compResult)); err != nil {
 		t.Fatal(err)
 	}
