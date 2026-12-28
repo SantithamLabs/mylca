@@ -51,6 +51,8 @@ type Scheduler struct {
 
 	wakeMu          sync.Mutex
 	internalWake    chan struct{}
+	notifyMu        sync.Mutex
+	pendingNotifies map[string]struct{}
 	billingFailures int
 	billingRetryAt  time.Time
 }
@@ -88,7 +90,7 @@ func newScheduler(state *store.Store, cfg config.Config, opts Options, admitEnab
 	if len(backoff) == 0 {
 		backoff = defaultBillingBackoff
 	}
-	return &Scheduler{
+	s := &Scheduler{
 		state:          state,
 		cfg:            cfg,
 		gateway:        opts.Gateway,
@@ -104,6 +106,15 @@ func newScheduler(state *store.Store, cfg config.Config, opts Options, admitEnab
 		active:         make(chan struct{}, 1),
 		internalWake:   make(chan struct{}, 1),
 	}
+	s.onCompletedResult = func(ctx context.Context, turnID, spriteName string, res sidecar.TurnResult) error {
+		_, err := s.commitAndAckResultLocked(ctx, turnID, spriteName, res)
+		return err
+	}
+	s.onAlreadyAcked = func(ctx context.Context, turnID, spriteName string) error {
+		_, err := s.handleAlreadyAcknowledgedLocked(ctx, turnID, spriteName)
+		return err
+	}
+	return s
 }
 
 // Wake signals the running scheduler loop to reconsider pending work.
@@ -218,6 +229,14 @@ func (s *Scheduler) drain(ctx context.Context, round int, sweep bool) (time.Time
 	}
 
 	if s.admitEnabled {
+		for _, turnID := range s.takePendingNotifies() {
+			if _, err := s.reconcileTurnResultLocked(ctx, turnID); err != nil {
+				failures = append(failures, err)
+			}
+		}
+		if err := s.drainPendingAcksLocked(ctx); err != nil {
+			failures = append(failures, err)
+		}
 		admitNext, err := s.admitLocked(ctx, sweep)
 		if err != nil {
 			failures = append(failures, err)

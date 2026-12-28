@@ -6,8 +6,13 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/dkh/mylca/internal/billing"
 	"github.com/dkh/mylca/internal/config"
+	"github.com/dkh/mylca/internal/connectors"
+	"github.com/dkh/mylca/internal/lease"
 	"github.com/dkh/mylca/internal/scheduler"
+	"github.com/dkh/mylca/internal/sidecar"
+	"github.com/dkh/mylca/internal/sprites"
 	"github.com/dkh/mylca/internal/store"
 )
 
@@ -28,8 +33,8 @@ func run() error {
 	}
 	defer state.Close()
 
+	owner := buildScheduler(state, cfg, log.Default())
 	schedulerWake := make(chan struct{}, 1)
-	owner := scheduler.New(state, cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -41,10 +46,64 @@ func run() error {
 		<-done
 	}()
 
+	callbackServer := &http.Server{
+		Addr:              ":8081",
+		Handler:           newCallbackHandler(owner.NotifyTurn, log.Default()),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		if err := callbackServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Printf("callback server stopped: %v", err)
+		}
+	}()
+	defer callbackServer.Close()
+
 	server := &http.Server{
 		Addr:              ":8080",
 		Handler:           newPublicHandler(cfg, state.RecordDelivery, schedulerWake, log.Default()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	return server.ListenAndServe()
+}
+
+func buildScheduler(state *store.Store, cfg config.Config, logger *log.Logger) *scheduler.Scheduler {
+	sc := sidecar.NewClient(nil, sidecar.DefaultTimeout)
+	var bill billing.Evaluator
+	if cfg.FlyOrg != "" && cfg.FlyBillingURL != "" {
+		if src, err := billing.NewHTTPSource(cfg.FlyBillingURL, cfg.FlyBillingToken, nil); err == nil {
+			bill = billing.New(billing.Options{
+				Organization:   cfg.FlyOrg,
+				ThresholdCents: cfg.FlyMonthlyBudgetCents,
+				Source:         src,
+			})
+		} else if logger != nil {
+			logger.Printf("billing adapter disabled: %v", err)
+		}
+	}
+	var prov scheduler.WorkerProvisioner
+	if cfg.SpritesAPIToken != "" && cfg.WorkerTemplateCheckpointID != "" {
+		if p, err := sprites.NewProvisioner(sprites.Options{
+			APIToken:         cfg.SpritesAPIToken,
+			Organization:     cfg.FlyOrg,
+			OrchestratorName: cfg.OrchestratorSpriteName,
+			TemplateName:     cfg.WorkerTemplateName,
+			CheckpointID:     cfg.WorkerTemplateCheckpointID,
+			Sidecar:          sc,
+		}); err == nil {
+			prov = p
+		} else if logger != nil {
+			logger.Printf("sprites provisioner disabled: %v", err)
+		}
+	}
+	leases, _ := lease.New(lease.Options{
+		TTL:        cfg.LeaseTTL,
+		RenewEvery: cfg.LeaseRenewEvery,
+	})
+	return scheduler.NewWithOptions(state, cfg, scheduler.Options{
+		Gateway:     connectors.Gateway{},
+		Billing:     bill,
+		Provisioner: prov,
+		Sidecar:     sc,
+		Leases:      leases,
+	})
 }

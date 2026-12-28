@@ -74,3 +74,9 @@ CREATE TABLE IF NOT EXISTS scheduler_state (
     value_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS pending_acks (
+    turn_id     TEXT NOT NULL PRIMARY KEY REFERENCES turns(id),
+    sprite_name TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
