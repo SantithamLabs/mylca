@@ -234,7 +234,7 @@ func (s *Scheduler) drain(ctx context.Context, round int, sweep bool) (time.Time
 				failures = append(failures, err)
 			}
 		}
-		if err := s.drainPendingAcksLocked(ctx); err != nil {
+		if err := s.recoverLocked(ctx); err != nil {
 			failures = append(failures, err)
 		}
 		admitNext, err := s.admitLocked(ctx, sweep)

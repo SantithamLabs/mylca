@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log"
 	"net/http"
 	"time"
@@ -23,6 +24,9 @@ func main() {
 }
 
 func run() error {
+	sweepOnce := flag.Bool("sweep-once", false, "run one recovery, inbox drain and admission pass then exit")
+	flag.Parse()
+
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -34,6 +38,9 @@ func run() error {
 	defer state.Close()
 
 	owner := buildScheduler(state, cfg, log.Default())
+	if *sweepOnce {
+		return owner.Drain(context.Background())
+	}
 	schedulerWake := make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
