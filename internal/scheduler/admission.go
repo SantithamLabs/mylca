@@ -190,6 +190,10 @@ func (s *Scheduler) admitLocked(ctx context.Context, bypassBillingBackoff bool) 
 			if err := s.onAdmitted(ctx, claimed); err != nil {
 				failures = append(failures, err)
 			}
+		} else if s.provisioner != nil && s.sidecar != nil {
+			if _, err := s.provisionAndDispatchLocked(ctx, claimed); err != nil {
+				failures = append(failures, err)
+			}
 		}
 	}
 

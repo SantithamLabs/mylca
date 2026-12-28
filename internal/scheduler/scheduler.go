@@ -14,6 +14,7 @@ import (
 	"github.com/dkh/mylca/internal/config"
 	"github.com/dkh/mylca/internal/connectors"
 	"github.com/dkh/mylca/internal/lease"
+	"github.com/dkh/mylca/internal/sidecar"
 	"github.com/dkh/mylca/internal/store"
 )
 
@@ -21,6 +22,8 @@ import (
 type Options struct {
 	Gateway        connectors.Gateway
 	Billing        billing.Evaluator
+	Provisioner    WorkerProvisioner
+	Sidecar        *sidecar.Client
 	Leases         *lease.Manager
 	Now            func() time.Time
 	OnAdmitted     func(ctx context.Context, claimed store.ClaimedTurn) error
@@ -28,16 +31,20 @@ type Options struct {
 }
 
 type Scheduler struct {
-	state   *store.Store
-	cfg     config.Config
-	gateway connectors.Gateway
-	billing billing.Evaluator
-	leases  *lease.Manager
-	now     func() time.Time
+	state       *store.Store
+	cfg         config.Config
+	gateway     connectors.Gateway
+	billing     billing.Evaluator
+	provisioner WorkerProvisioner
+	sidecar     *sidecar.Client
+	leases      *lease.Manager
+	now         func() time.Time
 
-	onAdmitted     func(ctx context.Context, claimed store.ClaimedTurn) error
-	billingBackoff []time.Duration
-	admitEnabled   bool
+	onAdmitted        func(ctx context.Context, claimed store.ClaimedTurn) error
+	onCompletedResult func(ctx context.Context, turnID, spriteName string, res sidecar.TurnResult) error
+	onAlreadyAcked    func(ctx context.Context, turnID, spriteName string) error
+	billingBackoff    []time.Duration
+	admitEnabled      bool
 
 	prepare func(context.Context, store.Delivery, store.Task) (decision, error)
 	active  chan struct{} // A sweep and the wake loop share the same owner.
@@ -86,6 +93,8 @@ func newScheduler(state *store.Store, cfg config.Config, opts Options, admitEnab
 		cfg:            cfg,
 		gateway:        opts.Gateway,
 		billing:        opts.Billing,
+		provisioner:    opts.Provisioner,
+		sidecar:        opts.Sidecar,
 		leases:         opts.Leases,
 		now:            now,
 		onAdmitted:     opts.OnAdmitted,
