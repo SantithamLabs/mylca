@@ -67,12 +67,16 @@ type sidecarOptions struct {
 	Config            config.Worker
 	Gateway           connectors.Gateway
 	Leases            *lease.Manager
+	Clock             lease.Clock
 	Now               func() time.Time
 	RunTurn           turnRunner
 	Agent             AgentClient
 	Publisher         Publisher
 	Deliverer         ResultDeliverer
 	Terminator        Terminator
+	Interrupter       ConversationInterrupter
+	Processes         ProcessManager
+	AgentServer       AgentServerController
 	ReconcileInterval time.Duration
 }
 
@@ -80,6 +84,8 @@ type sidecar struct {
 	cfg               config.Worker
 	gateway           connectors.Gateway
 	leases            *lease.Manager
+	clock             lease.Clock
+	workspaceDir      string
 	turnsDir          string
 	now               func() time.Time
 	runTurn           turnRunner
@@ -87,12 +93,15 @@ type sidecar struct {
 	publisher         Publisher
 	deliverer         ResultDeliverer
 	terminator        Terminator
+	interrupter       ConversationInterrupter
+	processes         ProcessManager
+	agentServer       AgentServerController
 	reconcileInterval time.Duration
 
-	submitMu sync.Mutex // serializes POST /internal/v1/turns submissions
+	submitMu sync.Mutex // serializes POST /internal/v1/turns and cancel lookups
 
-	mu         sync.Mutex
-	activeTurn string
+	mu     sync.Mutex
+	active *activeRun
 
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
@@ -121,9 +130,17 @@ func newSidecar(opts sidecarOptions) (*sidecar, error) {
 			return nil, err
 		}
 	}
+	clk := opts.Clock
 	now := opts.Now
+	if clk == nil {
+		if now != nil {
+			clk = customNowClock{now: now}
+		} else {
+			clk = realSidecarClock{}
+		}
+	}
 	if now == nil {
-		now = time.Now
+		now = clk.Now
 	}
 	reconcileInterval := opts.ReconcileInterval
 	if reconcileInterval <= 0 {
@@ -134,6 +151,8 @@ func newSidecar(opts sidecarOptions) (*sidecar, error) {
 		cfg:               opts.Config,
 		gateway:           opts.Gateway,
 		leases:            leases,
+		clock:             clk,
+		workspaceDir:      workspace,
 		turnsDir:          filepath.Join(workspace, turnsDirName),
 		now:               now,
 		runTurn:           opts.RunTurn,
@@ -141,6 +160,9 @@ func newSidecar(opts sidecarOptions) (*sidecar, error) {
 		publisher:         opts.Publisher,
 		deliverer:         opts.Deliverer,
 		terminator:        opts.Terminator,
+		interrupter:       opts.Interrupter,
+		processes:         opts.Processes,
+		agentServer:       opts.AgentServer,
 		reconcileInterval: reconcileInterval,
 		baseCtx:           baseCtx,
 		baseCancel:        baseCancel,
@@ -288,7 +310,10 @@ func (s *sidecar) acceptTurn(ctx context.Context, turn dispatch, needsGit bool) 
 
 	// 3. Matching duplicate while already running returns 202 without duplicate work.
 	s.mu.Lock()
-	active := s.activeTurn
+	var active string
+	if s.active != nil {
+		active = s.active.turnID
+	}
 	s.mu.Unlock()
 	if active == turn.TurnID {
 		return acceptOutcome{status: http.StatusAccepted}
@@ -339,14 +364,24 @@ func (s *sidecar) acceptTurn(ctx context.Context, turn dispatch, needsGit bool) 
 	}
 
 	// 9. Start execution once and record active turn before releasing submitMu.
+	turnCtx, turnCancel := context.WithCancel(s.baseCtx)
+	run := &activeRun{
+		turnID:   turn.TurnID,
+		turn:     turn,
+		dir:      dir,
+		lease:    handle,
+		cancel:   turnCancel,
+		progress: progress,
+	}
 	s.mu.Lock()
-	s.activeTurn = turn.TurnID
+	s.active = run
 	s.mu.Unlock()
 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		s.runWorkflow(s.baseCtx, turn, needsGit, progress, access, handle, dir, !createdDir)
+		defer turnCancel()
+		s.runWorkflow(turnCtx, run, needsGit, progress, access, !createdDir)
 	}()
 
 	return acceptOutcome{status: http.StatusAccepted}

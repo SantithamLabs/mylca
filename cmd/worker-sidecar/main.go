@@ -25,9 +25,10 @@ func main() {
 		log.Fatal(err)
 	}
 	sc, err := newSidecar(sidecarOptions{
-		Config:  cfg,
-		Gateway: connectors.Gateway{},
-		Leases:  leases,
+		Config:      cfg,
+		Gateway:     connectors.Gateway{},
+		Leases:      leases,
+		Interrupter: newOpenHandsInterrupter(defaultAgentServerURL, nil),
 	})
 	if err != nil {
 		log.Fatal(err)

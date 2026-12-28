@@ -461,7 +461,7 @@ func TestStoredFixturesForCompletedAndAcknowledgedTurns(t *testing.T) {
 		ran.Add(1)
 	})
 	sc.mu.Lock()
-	sc.activeTurn = "turn-busy-other"
+	sc.active = &activeRun{turnID: "turn-busy-other"}
 	sc.mu.Unlock()
 	handler := sc.Handler()
 

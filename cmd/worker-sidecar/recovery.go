@@ -204,8 +204,15 @@ func (s *sidecar) Recover(ctx context.Context) error {
 				return fmt.Errorf("reacquire lease for %s: %w", p.turn.TurnID, err)
 			}
 		}
+		run := &activeRun{
+			turnID:   p.turn.TurnID,
+			turn:     p.turn,
+			dir:      p.dir,
+			lease:    handle,
+			progress: p.progress,
+		}
 		s.mu.Lock()
-		s.activeTurn = p.turn.TurnID
+		s.active = run
 		s.mu.Unlock()
 
 		s.wg.Add(1)
@@ -215,7 +222,7 @@ func (s *sidecar) Recover(ctx context.Context) error {
 				if handle != nil {
 					_ = handle.Release(context.Background())
 				}
-				s.clearActiveTurn(p.turn.TurnID)
+				s.clearActiveRun(run)
 			}()
 			s.deliverDurableOutcome(s.baseCtx, p.turn, p.dir, p.outcomeBytes)
 		}()
@@ -228,9 +235,9 @@ func (s *sidecar) Recover(ctx context.Context) error {
 		reason := p.progress.CancelReason
 		if p.progress.Phase != phaseCancelling || reason == "" {
 			if p.progress.Phase == phaseCancelling {
-				reason = "CANCELLED"
+				reason = reasonCancelled
 			} else {
-				reason = "EXPIRED"
+				reason = reasonExpired
 			}
 		}
 		if p.progress.Phase != phaseCancelling || p.progress.CancelReason != reason {
@@ -242,14 +249,22 @@ func (s *sidecar) Recover(ctx context.Context) error {
 			}
 		}
 
+		run := &activeRun{
+			turnID:      p.turn.TurnID,
+			turn:        p.turn,
+			dir:         p.dir,
+			progress:    p.progress,
+			terminating: true,
+			reason:      reason,
+		}
 		s.mu.Lock()
-		s.activeTurn = p.turn.TurnID
+		s.active = run
 		s.mu.Unlock()
 
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			s.runTermination(s.baseCtx, p.turn, p.progress, nil, reason)
+			s.confirmTermination(s.baseCtx, run, p.progress, reason)
 		}()
 		return nil
 	}
@@ -261,28 +276,39 @@ func (s *sidecar) Recover(ctx context.Context) error {
 		return fmt.Errorf("reacquire lease for %s: %w", p.turn.TurnID, err)
 	}
 
+	turnCtx, turnCancel := context.WithCancel(s.baseCtx)
+	run := &activeRun{
+		turnID:   p.turn.TurnID,
+		turn:     p.turn,
+		dir:      p.dir,
+		lease:    handle,
+		cancel:   turnCancel,
+		progress: p.progress,
+	}
 	s.mu.Lock()
-	s.activeTurn = p.turn.TurnID
+	s.active = run
 	s.mu.Unlock()
 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		s.runWorkflow(s.baseCtx, p.turn, p.needsGit, p.progress, nil, handle, p.dir, true)
+		defer turnCancel()
+		s.runWorkflow(turnCtx, run, p.needsGit, p.progress, nil, true)
 	}()
 	return nil
 }
 
-func (s *sidecar) clearActiveTurn(turnID string) {
+func (s *sidecar) clearActiveRun(run *activeRun) {
 	s.mu.Lock()
-	if s.activeTurn == turnID {
-		s.activeTurn = ""
+	if s.active == run {
+		s.active = nil
 	}
 	s.mu.Unlock()
 }
 
 func (s *sidecar) hasStructuredWorkflow() bool {
-	return s.agent != nil || s.publisher != nil || s.deliverer != nil || s.terminator != nil
+	return s.agent != nil || s.publisher != nil || s.deliverer != nil ||
+		s.terminator != nil || s.interrupter != nil || s.processes != nil || s.agentServer != nil
 }
 
 // runWorkflow drives a turn from its current durable phase to completion or termination.
@@ -290,14 +316,16 @@ func (s *sidecar) hasStructuredWorkflow() bool {
 // state before issuing a write so neither prompts nor GitHub writes are duplicated.
 func (s *sidecar) runWorkflow(
 	ctx context.Context,
-	turn dispatch,
+	run *activeRun,
 	needsGit bool,
 	progress turnProgress,
 	access *github.WorkerAccess,
-	handle *lease.Handle,
-	dir string,
 	recovered bool,
 ) {
+	turn := run.turn
+	handle := run.lease
+	dir := run.dir
+
 	releaseAtEnd := true
 	clearAtEnd := true
 	defer func() {
@@ -305,11 +333,13 @@ func (s *sidecar) runWorkflow(
 			_ = handle.Release(context.Background())
 		}
 		if clearAtEnd {
-			s.clearActiveTurn(turn.TurnID)
+			s.clearActiveRun(run)
 		}
 	}()
 
 	if s.runTurn != nil {
+		stopWatcher := s.startDeadlineWatcher(run)
+		defer stopWatcher()
 		s.runTurn(ctx, turnExecution{
 			Dispatch: turn,
 			Access:   access,
@@ -317,44 +347,67 @@ func (s *sidecar) runWorkflow(
 			TurnDir:  dir,
 			Progress: progress,
 		})
+		if s.runShouldTerminate(run) {
+			stopWatcher()
+			releaseAtEnd = false
+			clearAtEnd = false
+			s.finishRequestedStop(run)
+		}
 		return
 	}
 	if !s.hasStructuredWorkflow() {
 		return
 	}
 
+	stopWatcher := s.startDeadlineWatcher(run)
+	defer stopWatcher()
+
 	progressPath := filepath.Join(dir, progressFileName)
 	outcomePath := filepath.Join(dir, outcomeFileName)
 	startedPhase := progress.Phase
 
 	saveProgress := func(p turnProgress) error {
+		s.mu.Lock()
+		stopping := s.active == run && run.terminating
+		s.mu.Unlock()
+		if stopping {
+			return context.Canceled
+		}
 		p.UpdatedAt = s.now().UTC()
 		if err := writeProgress(progressPath, p); err != nil {
 			return err
 		}
 		progress = p
+		s.mu.Lock()
+		if s.active == run && !run.terminating {
+			run.progress = p
+		}
+		s.mu.Unlock()
 		return nil
 	}
 
-	checkExpired := func() bool {
+	checkStopped := func() bool {
 		if !turn.DeadlineAt.After(s.now().UTC()) {
-			if handle != nil {
-				handle.StopRenewal()
-			}
-			_ = saveProgress(turnProgress{
-				Phase:          phaseCancelling,
-				ConversationID: progress.ConversationID,
-				RunID:          progress.RunID,
-				AgentOutput:    progress.AgentOutput,
-				CancelReason:   "EXPIRED",
-			})
+			s.requestStop(run, reasonExpired)
+		}
+		if s.runShouldTerminate(run) {
+			stopWatcher()
 			releaseAtEnd = false
 			clearAtEnd = false
-			s.runTermination(ctx, turn, progress, handle, "EXPIRED")
+			s.finishRequestedStop(run)
 			return true
 		}
 		return false
 	}
+
+	defer func() {
+		if s.runShouldTerminate(run) && releaseAtEnd {
+			stopWatcher()
+			releaseAtEnd = false
+			clearAtEnd = false
+			s.finishRequestedStop(run)
+		}
+	}()
 
 	// Step 1: Agent conversation phase (skipped for model-free NOTICE turns).
 	if turn.Mode != "NOTICE" && (progress.Phase == phaseAccepted || progress.Phase == phasePromptSubmitting || progress.Phase == phasePromptRunning) {
@@ -362,12 +415,39 @@ func (s *sidecar) runWorkflow(
 			return
 		}
 
-		// Reconcile or submit prompt without ever appending a duplicate copy.
-		for progress.Phase == phaseAccepted || progress.Phase == phasePromptSubmitting {
-			if ctx.Err() != nil {
+		// If a previous turn stopped Agent Server due to an unconfirmed pause,
+		// restart it against the saved conversation before starting new work.
+		for {
+			if checkStopped() {
 				return
 			}
-			if checkExpired() {
+			if s.baseCtx.Err() != nil {
+				return
+			}
+			if err := s.ensureAgentServerReady(ctx); err != nil {
+				if checkStopped() {
+					return
+				}
+				if s.baseCtx.Err() != nil {
+					return
+				}
+				if !s.waitRetry(ctx) {
+					if checkStopped() {
+						return
+					}
+					return
+				}
+				continue
+			}
+			break
+		}
+
+		// Reconcile or submit prompt without ever appending a duplicate copy.
+		for progress.Phase == phaseAccepted || progress.Phase == phasePromptSubmitting {
+			if checkStopped() {
+				return
+			}
+			if s.baseCtx.Err() != nil {
 				return
 			}
 
@@ -379,12 +459,18 @@ func (s *sidecar) runWorkflow(
 				}
 				insp, err := s.agent.SubmitPrompt(ctx, turn, progress)
 				if err != nil {
-					if ctx.Err() != nil {
+					if checkStopped() {
+						return
+					}
+					if s.baseCtx.Err() != nil {
 						return
 					}
 					// Response was ambiguous: stay in PROMPT_SUBMITTING and inspect
 					// conversation state on the next iteration before deciding.
 					if !s.waitRetry(ctx) {
+						if checkStopped() {
+							return
+						}
 						return
 					}
 					continue
@@ -415,10 +501,16 @@ func (s *sidecar) runWorkflow(
 			// phasePromptSubmitting: prompt MAY already have reached the saved conversation.
 			insp, err := s.agent.InspectPrompt(ctx, turn, progress)
 			if err != nil {
-				if ctx.Err() != nil {
+				if checkStopped() {
+					return
+				}
+				if s.baseCtx.Err() != nil {
 					return
 				}
 				if !s.waitRetry(ctx) {
+					if checkStopped() {
+						return
+					}
 					return
 				}
 				continue
@@ -434,10 +526,16 @@ func (s *sidecar) runWorkflow(
 				// Confirmed absent in conversation: safe to submit now.
 				sub, err := s.agent.SubmitPrompt(ctx, turn, progress)
 				if err != nil {
-					if ctx.Err() != nil {
+					if checkStopped() {
+						return
+					}
+					if s.baseCtx.Err() != nil {
 						return
 					}
 					if !s.waitRetry(ctx) {
+						if checkStopped() {
+							return
+						}
 						return
 					}
 					continue
@@ -477,6 +575,9 @@ func (s *sidecar) runWorkflow(
 				}
 			default: // PromptUncertain: keep pending until reconciled, never resubmit.
 				if !s.waitRetry(ctx) {
+					if checkStopped() {
+						return
+					}
 					return
 				}
 			}
@@ -485,20 +586,26 @@ func (s *sidecar) runWorkflow(
 		// Wait for the confirmed active run to finish without ever resubmitting.
 		needInspectRun := recovered && startedPhase == phasePromptRunning
 		for progress.Phase == phasePromptRunning {
-			if ctx.Err() != nil {
+			if checkStopped() {
 				return
 			}
-			if checkExpired() {
+			if s.baseCtx.Err() != nil {
 				return
 			}
 
 			if needInspectRun {
 				insp, err := s.agent.InspectPrompt(ctx, turn, progress)
 				if err != nil {
-					if ctx.Err() != nil {
+					if checkStopped() {
+						return
+					}
+					if s.baseCtx.Err() != nil {
 						return
 					}
 					if !s.waitRetry(ctx) {
+						if checkStopped() {
+							return
+						}
 						return
 					}
 					continue
@@ -524,6 +631,9 @@ func (s *sidecar) runWorkflow(
 					// PromptUncertain (or unexpected PromptAbsent after confirmation):
 					// keep pending until reconciled, never append a second copy.
 					if !s.waitRetry(ctx) {
+						if checkStopped() {
+							return
+						}
 						return
 					}
 					continue
@@ -532,11 +642,17 @@ func (s *sidecar) runWorkflow(
 
 			output, err := s.agent.WaitRun(ctx, turn, progress)
 			if err != nil {
-				if ctx.Err() != nil {
+				if checkStopped() {
+					return
+				}
+				if s.baseCtx.Err() != nil {
 					return
 				}
 				needInspectRun = true // Re-inspect run status before waiting again.
 				if !s.waitRetry(ctx) {
+					if checkStopped() {
+						return
+					}
 					return
 				}
 				continue
@@ -564,10 +680,10 @@ func (s *sidecar) runWorkflow(
 		}
 		mustReconcile := recovered && startedPhase == phasePublishing
 		for progress.Phase == phasePublishing {
-			if ctx.Err() != nil {
+			if checkStopped() {
 				return
 			}
-			if checkExpired() {
+			if s.baseCtx.Err() != nil {
 				return
 			}
 
@@ -575,10 +691,16 @@ func (s *sidecar) runWorkflow(
 				var err error
 				access, err = github.ConnectWorker(ctx, s.gateway, s.cfg, needsGit)
 				if err != nil {
-					if ctx.Err() != nil {
+					if checkStopped() {
+						return
+					}
+					if s.baseCtx.Err() != nil {
 						return
 					}
 					if !s.waitRetry(ctx) {
+						if checkStopped() {
+							return
+						}
 						return
 					}
 					continue
@@ -588,11 +710,17 @@ func (s *sidecar) runWorkflow(
 			if mustReconcile {
 				rec, err := s.publisher.Reconcile(ctx, turn, access, progress)
 				if err != nil {
-					if ctx.Err() != nil {
+					if checkStopped() {
+						return
+					}
+					if s.baseCtx.Err() != nil {
 						return
 					}
 					access = nil // Rediscover Connectors on retry in case of rotation/outage.
 					if !s.waitRetry(ctx) {
+						if checkStopped() {
+							return
+						}
 						return
 					}
 					continue
@@ -601,6 +729,9 @@ func (s *sidecar) runWorkflow(
 				case PublishConfirmed:
 					if !json.Valid(rec.Outcome) {
 						if !s.waitRetry(ctx) {
+							if checkStopped() {
+								return
+							}
 							return
 						}
 						continue
@@ -619,6 +750,9 @@ func (s *sidecar) runWorkflow(
 					mustReconcile = false
 				default: // PublishUncertain: keep pending until reconciled, do not repeat write.
 					if !s.waitRetry(ctx) {
+						if checkStopped() {
+							return
+						}
 						return
 					}
 					continue
@@ -627,13 +761,19 @@ func (s *sidecar) runWorkflow(
 
 			out, err := s.publisher.Publish(ctx, turn, access, progress)
 			if err != nil || !json.Valid(out) {
-				if ctx.Err() != nil {
+				if checkStopped() {
+					return
+				}
+				if s.baseCtx.Err() != nil {
 					return
 				}
 				// Ambiguous publication failure: reconcile on next iteration before retrying.
 				mustReconcile = true
 				access = nil
 				if !s.waitRetry(ctx) {
+					if checkStopped() {
+						return
+					}
 					return
 				}
 				continue
@@ -661,8 +801,25 @@ func (s *sidecar) runWorkflow(
 				return
 			}
 		}
-		s.deliverDurableOutcome(ctx, turn, dir, outcomeBytes)
+		s.deliverDurableOutcome(s.baseCtx, turn, dir, outcomeBytes)
 	}
+}
+
+func (s *sidecar) runShouldTerminate(run *activeRun) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.active == run && run.terminating
+}
+
+func (s *sidecar) finishRequestedStop(run *activeRun) {
+	s.mu.Lock()
+	p := run.progress
+	reason := run.reason
+	s.mu.Unlock()
+	if reason == "" {
+		reason = reasonCancelled
+	}
+	s.confirmTermination(s.baseCtx, run, p, reason)
 }
 
 func (s *sidecar) deliverDurableOutcome(ctx context.Context, turn dispatch, dir string, outcomeBytes []byte) {
@@ -680,23 +837,6 @@ func (s *sidecar) deliverDurableOutcome(ctx context.Context, turn dispatch, dir 
 	if s.deliverer != nil && ctx.Err() == nil {
 		_ = s.deliverer.Deliver(ctx, turn.TurnID, existing)
 	}
-}
-
-func (s *sidecar) runTermination(ctx context.Context, turn dispatch, progress turnProgress, handle *lease.Handle, reason string) {
-	if s.terminator != nil {
-		if err := s.terminator.Terminate(ctx, turn, progress, reason); err != nil {
-			// Termination is uncertain: keep activeTurn set to block workspace reuse
-			// and stop lease renewal without releasing until recovery confirms exit.
-			if handle != nil {
-				handle.StopRenewal()
-			}
-			return
-		}
-	}
-	if handle != nil {
-		_ = handle.Release(context.Background())
-	}
-	s.clearActiveTurn(turn.TurnID)
 }
 
 func (s *sidecar) waitRetry(ctx context.Context) bool {
