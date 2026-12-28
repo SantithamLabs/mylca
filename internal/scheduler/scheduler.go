@@ -7,17 +7,45 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
+	"github.com/dkh/mylca/internal/billing"
 	"github.com/dkh/mylca/internal/config"
 	"github.com/dkh/mylca/internal/connectors"
+	"github.com/dkh/mylca/internal/lease"
 	"github.com/dkh/mylca/internal/store"
 )
 
+// Options configures full scheduler admission, lease management, and callbacks.
+type Options struct {
+	Gateway        connectors.Gateway
+	Billing        billing.Evaluator
+	Leases         *lease.Manager
+	Now            func() time.Time
+	OnAdmitted     func(ctx context.Context, claimed store.ClaimedTurn) error
+	BillingBackoff []time.Duration
+}
+
 type Scheduler struct {
 	state   *store.Store
+	cfg     config.Config
+	gateway connectors.Gateway
+	billing billing.Evaluator
+	leases  *lease.Manager
+	now     func() time.Time
+
+	onAdmitted     func(ctx context.Context, claimed store.ClaimedTurn) error
+	billingBackoff []time.Duration
+	admitEnabled   bool
+
 	prepare func(context.Context, store.Delivery, store.Task) (decision, error)
 	active  chan struct{} // A sweep and the wake loop share the same owner.
+
+	wakeMu          sync.Mutex
+	internalWake    chan struct{}
+	billingFailures int
+	billingRetryAt  time.Time
 }
 
 func New(state *store.Store, cfg config.Config) *Scheduler {
@@ -26,31 +54,83 @@ func New(state *store.Store, cfg config.Config) *Scheduler {
 
 // NewWithGateway uses the supplied Sprite gateway for all GitHub requests.
 func NewWithGateway(state *store.Store, cfg config.Config, gateway connectors.Gateway) *Scheduler {
+	return newScheduler(state, cfg, Options{Gateway: gateway}, false)
+}
+
+// NewWithOptions creates a scheduler with admission checks, lease management,
+// and optional dispatch/recovery hooks enabled.
+func NewWithOptions(state *store.Store, cfg config.Config, opts Options) *Scheduler {
+	return newScheduler(state, cfg, opts, true)
+}
+
+func newScheduler(state *store.Store, cfg config.Config, opts Options, admitEnabled bool) *Scheduler {
 	if cfg.ReviewCoalesceWindow == 0 {
 		cfg.ReviewCoalesceWindow = config.DefaultReviewCoalesceWindow
 	}
+	if cfg.MaxConcurrentWorkers == 0 {
+		cfg.MaxConcurrentWorkers = store.DefaultMaxConcurrentWorkers
+	}
+	if cfg.TurnTimeout == 0 {
+		cfg.TurnTimeout = 20 * time.Minute
+	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	backoff := opts.BillingBackoff
+	if len(backoff) == 0 {
+		backoff = defaultBillingBackoff
+	}
 	return &Scheduler{
-		state:   state,
-		prepare: router{state: state, cfg: cfg, gateway: gateway}.prepare,
-		active:  make(chan struct{}, 1),
+		state:          state,
+		cfg:            cfg,
+		gateway:        opts.Gateway,
+		billing:        opts.Billing,
+		leases:         opts.Leases,
+		now:            now,
+		onAdmitted:     opts.OnAdmitted,
+		billingBackoff: backoff,
+		admitEnabled:   admitEnabled,
+		prepare:        router{state: state, cfg: cfg, gateway: opts.Gateway}.prepare,
+		active:         make(chan struct{}, 1),
+		internalWake:   make(chan struct{}, 1),
 	}
 }
 
+// Wake signals the running scheduler loop to reconsider pending work.
+func (s *Scheduler) Wake() {
+	select {
+	case s.internalWake <- struct{}{}:
+	default:
+	}
+}
+
+// NotifySlotReleased signals the scheduler that Worker capacity may have freed.
+func (s *Scheduler) NotifySlotReleased() {
+	s.Wake()
+}
+
 // Run drains on startup and coalesced wakes. Limit automated readiness checks
-// to a short window per wake. The next wake resumes from durable retry times.
+// and billing error retries to a short window per wake so the router sleeps
+// when work remains blocked.
 func (s *Scheduler) Run(ctx context.Context, wake <-chan struct{}, logger *log.Logger) {
 	const retryWindow = 15 * time.Second
-	until := time.Now().Add(retryWindow)
+	until := s.now().Add(retryWindow)
 	round := 0
 	for ctx.Err() == nil {
-		next, err := s.drain(ctx, round)
+		next, err := s.drain(ctx, round, false)
 		if err != nil && ctx.Err() == nil {
 			// A routing error can contain private GitHub response data.
 			logger.Print("inbox drain failed, pending deliveries will retry on wake")
 		}
 		var retry <-chan time.Time
-		if !next.IsZero() && !next.After(until) && time.Now().Before(until) {
-			retry = time.After(time.Until(next))
+		now := s.now()
+		if !next.IsZero() && !next.After(until) && now.Before(until) {
+			wait := next.Sub(now)
+			if wait < 0 {
+				wait = 0
+			}
+			retry = time.After(wait)
 		}
 		select {
 		case <-ctx.Done():
@@ -59,7 +139,10 @@ func (s *Scheduler) Run(ctx context.Context, wake <-chan struct{}, logger *log.L
 			if !ok {
 				return
 			}
-			until = time.Now().Add(retryWindow)
+			until = s.now().Add(retryWindow)
+			round = 0
+		case <-s.internalWake:
+			until = s.now().Add(retryWindow)
 			round = 0
 		case <-retry:
 			round++
@@ -69,18 +152,25 @@ func (s *Scheduler) Run(ctx context.Context, wake <-chan struct{}, logger *log.L
 
 // Drain runs one pass for the daily sweep, without waiting for future retries.
 func (s *Scheduler) Drain(ctx context.Context) error {
-	_, err := s.drain(ctx, 0)
+	_, err := s.drain(ctx, 0, true)
 	return err
 }
 
-// Timer passes only revisit assignments waiting for a fork. Failed and
-// deliberately deferred rows get one attempt per external wake or sweep.
-func (s *Scheduler) drain(ctx context.Context, round int) (time.Time, error) {
+// Timer passes only revisit assignments waiting for a fork and due admission retries.
+// Failed and deliberately deferred rows get one attempt per external wake or sweep.
+func (s *Scheduler) drain(ctx context.Context, round int, sweep bool) (time.Time, error) {
 	select {
 	case s.active <- struct{}{}:
 		defer func() { <-s.active }()
 	case <-ctx.Done():
 		return time.Time{}, ctx.Err()
+	}
+
+	if s.leases != nil {
+		handle, err := s.leases.Acquire(ctx)
+		if err == nil {
+			defer func() { _ = handle.Release(context.Background()) }()
+		}
 	}
 
 	var cursor int64
@@ -89,12 +179,12 @@ func (s *Scheduler) drain(ctx context.Context, round int) (time.Time, error) {
 	for {
 		d, err := s.state.NextPending(ctx, cursor)
 		if errors.Is(err, sql.ErrNoRows) {
-			return next, errors.Join(failures...)
+			break
 		}
 		if err != nil {
 			failures = append(failures, err)
 			if d.Sequence == 0 {
-				return next, errors.Join(failures...)
+				break
 			}
 			cursor = d.Sequence
 			continue
@@ -106,7 +196,7 @@ func (s *Scheduler) drain(ctx context.Context, round int) (time.Time, error) {
 		}
 
 		retryAt := d.RetryAfter
-		if !retryAt.After(time.Now()) {
+		if !retryAt.After(s.now()) {
 			retryAt, err = s.route(ctx, d, time.Second<<min(round, 3))
 			if err != nil {
 				failures = append(failures, fmt.Errorf("route delivery %q: %w", d.Event.DeliveryID, err))
@@ -117,6 +207,18 @@ func (s *Scheduler) drain(ctx context.Context, round int) (time.Time, error) {
 			next = retryAt
 		}
 	}
+
+	if s.admitEnabled {
+		admitNext, err := s.admitLocked(ctx, sweep)
+		if err != nil {
+			failures = append(failures, err)
+		}
+		if !admitNext.IsZero() && (next.IsZero() || admitNext.Before(next)) {
+			next = admitNext
+		}
+	}
+
+	return next, errors.Join(failures...)
 }
 
 func (s *Scheduler) route(ctx context.Context, d store.Delivery, delay time.Duration) (time.Time, error) {

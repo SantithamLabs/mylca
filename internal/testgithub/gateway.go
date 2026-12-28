@@ -1,5 +1,3 @@
-//go:build integration
-
 // Package testgithub provides a local transport for the Sprite gateway and GitHub SDK.
 package testgithub
 

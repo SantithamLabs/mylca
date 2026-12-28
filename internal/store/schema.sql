@@ -60,3 +60,17 @@ CREATE TABLE IF NOT EXISTS turns (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_turns_one_active
     ON turns(task_id) WHERE status = 'RUNNING';
+
+CREATE TABLE IF NOT EXISTS turn_deferrals (
+    turn_id          TEXT NOT NULL PRIMARY KEY REFERENCES turns(id),
+    reason           TEXT NOT NULL,
+    detail           TEXT NOT NULL,
+    observed_at      TEXT NOT NULL,
+    observation_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS scheduler_state (
+    key        TEXT NOT NULL PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);

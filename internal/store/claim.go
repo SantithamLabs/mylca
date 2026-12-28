@@ -242,6 +242,9 @@ func (s *Store) ClaimNextTurn(ctx context.Context, maxConcurrent int64, now time
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			return ErrTurnNotClaimable
 		}
+		if _, err := tx.sql.ExecContext(ctx, `DELETE FROM turn_deferrals WHERE turn_id = ?`, turnID); err != nil {
+			return fmt.Errorf("clear turn deferral: %w", err)
+		}
 
 		claimed, err = scanTurnAndTask(tx.sql.QueryRowContext(ctx,
 			`SELECT `+turnColumns+`, `+joinedTaskColumns+`
@@ -326,6 +329,9 @@ func (s *Store) ClaimTurn(ctx context.Context, turnID string, expected Task, upd
 		}
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			return ErrTurnNotClaimable
+		}
+		if _, err := tx.sql.ExecContext(ctx, `DELETE FROM turn_deferrals WHERE turn_id = ?`, turnID); err != nil {
+			return fmt.Errorf("clear turn deferral: %w", err)
 		}
 
 		current.Turn.Status = "RUNNING"
