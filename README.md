@@ -109,3 +109,17 @@ Omit an override to use its default. Integer settings take positive base-10 valu
 | `REVIEW_COALESCE_WINDOW` | `5s` | Delay for batching review feedback |
 | `MAX_CI_FIX_ATTEMPTS` | `3` | Consecutive CI repair turns per PR |
 | `INACTIVE_WORKER_TTL` | `720h` | Worker inactivity threshold (30 days) |
+
+## Verify Worker Git and GitHub publication
+
+Run `go test ./...` with Git and its `git-http-backend` installed. For just the Worker publication scenarios, run the following command.
+
+```sh
+go test -v -run '^TestWorker(Git|Revoked|Rejected)' ./cmd/worker-sidecar
+```
+
+The tests use divergent local repositories, a Smart HTTP gateway and a simulated GitHub OAuth connection. They drop successful write responses, reload the saved turn and check the resulting refs, PR, review and comment IDs. No GitHub account or Sprite is required.
+
+Worker turns require `GITHUB_ORG_ID`, `GITHUB_BOT_LOGIN`, `GITHUB_API_CONNECTOR_ID` and `GITHUB_GIT_CONNECTOR_ID`. Set only the Connector IDs in the guest. Keep credentials in the gateway.
+
+The E07 agent adapter receives the pinned checkout at `/workspace/project`, current GitHub context and review diff. It must commit coding changes on detached HEAD and report JSON with a nonempty `summary` and an `outcome` of `PUSHED`, `NO_CHANGES`, `BLOCKED`, `COMMENT`, `REQUEST_CHANGES` or `REPLIED` as appropriate. Include a short `reason` for `BLOCKED`. Here `PUSHED` requests publication. The sidecar verifies the commit, pushes and confirms the PR before reporting success. The adapter must provide tool exit verification before publication or checkout reuse.
