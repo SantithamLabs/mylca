@@ -256,7 +256,23 @@
             <p class="panel-description">Follow each provisioning step, inspect redacted live logs and retry failed steps.</p>
           </div>
           <div class="panel-body" data-slot="progress">
-            <p class="slot-hint">Start installation from Preflight Review to stream live progress.</p>
+            <div class="progress-toolbar">
+              <div class="progress-meta">
+                <strong id="run-status-label">Idle</strong>
+                <span id="sse-indicator" class="muted">Disconnected</span>
+              </div>
+              <div class="progress-actions">
+                <button type="button" class="btn btn-secondary" id="btn-cancel-run" hidden>Cancel Run</button>
+                <button type="button" class="btn btn-primary" id="btn-retry-run" hidden>Retry from Failed Step</button>
+              </div>
+            </div>
+            <div class="progress-bar-track" aria-label="Overall progress">
+              <div id="run-progress-fill" class="progress-bar-fill" style="width: 0%"></div>
+            </div>
+            <div id="progress-banner" class="banner" hidden></div>
+            <div id="progress-steps" class="steps-list">
+              <p class="slot-hint">Start installation from Preflight Review to stream live progress.</p>
+            </div>
           </div>
         </section>
 

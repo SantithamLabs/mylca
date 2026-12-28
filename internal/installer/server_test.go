@@ -265,7 +265,7 @@ func TestGracefulShutdownRejectsNewRunsAndWaitsForCleanup(t *testing.T) {
 		CSRFToken: "shutdown-csrf",
 		Logger:    log.New(&logBuf, "", 0),
 		RegisterRoutes: func(mux *http.ServeMux, _ *Server) {
-			mux.HandleFunc("POST /api/runs", func(w http.ResponseWriter, _ *http.Request) {
+			mux.HandleFunc("POST /api/test-mutate", func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusAccepted)
 			})
 		},
@@ -308,7 +308,7 @@ func TestGracefulShutdownRejectsNewRunsAndWaitsForCleanup(t *testing.T) {
 	}
 
 	// Mutating HTTP request is rejected with 503 during shutdown.
-	req := httptest.NewRequest(http.MethodPost, "/api/runs", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/test-mutate", nil)
 	u, _ := url.Parse(baseURL)
 	req.Host = u.Host
 	req.Header.Set("Origin", baseURL)

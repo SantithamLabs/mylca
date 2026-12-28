@@ -358,6 +358,159 @@
     });
   }
 
+  // Live provisioning run & SSE streaming
+  let activeRunID = null;
+  let activeEventSource = null;
+  let currentRunSnapshot = null;
+
+  function renderRunSnapshot(snap) {
+    currentRunSnapshot = snap;
+    const statusLabel = document.getElementById("run-status-label");
+    const fill = document.getElementById("run-progress-fill");
+    const cancelBtn = document.getElementById("btn-cancel-run");
+    const retryBtn = document.getElementById("btn-retry-run");
+    const stepsEl = document.getElementById("progress-steps");
+
+    if (statusLabel) statusLabel.textContent = `Run status: ${snap.status} (${snap.progress_percent}%)`;
+    if (fill) fill.style.width = `${snap.progress_percent || 0}%`;
+    if (cancelBtn) cancelBtn.hidden = snap.status !== "running";
+    if (retryBtn) retryBtn.hidden = !(snap.status === "failed" || snap.status === "canceled");
+
+    if (snap.error) {
+      showBanner("progress-banner", snap.error, "error");
+    } else if (snap.status === "succeeded") {
+      showBanner("progress-banner", "Installation completed successfully.", "success");
+    } else {
+      showBanner("progress-banner", "", "");
+    }
+
+    if (!stepsEl) return;
+    stepsEl.innerHTML = "";
+    (snap.steps || []).forEach((step) => {
+      const details = document.createElement("details");
+      details.className = "step-card";
+      if (step.status === "running" || step.status === "failed") {
+        details.open = true;
+      }
+      const summary = document.createElement("summary");
+      const titleWrap = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = step.title;
+      const meta = document.createElement("div");
+      meta.className = "muted";
+      meta.textContent = step.duration_ms ? `${step.description} · ${step.duration_ms}ms` : step.description;
+      titleWrap.append(title, meta);
+
+      const badge = document.createElement("span");
+      badge.className = `badge badge-${step.status}`;
+      badge.textContent = step.status;
+      summary.append(titleWrap, badge);
+
+      const pre = document.createElement("pre");
+      pre.className = "step-logs";
+      const lines = (step.logs || []).map((l) => `[${l.level}] ${l.message}`);
+      if (step.error) lines.push(`[error] ${step.error}`);
+      pre.textContent = lines.length ? lines.join("\n") : "No logs yet.";
+      details.append(summary, pre);
+      stepsEl.appendChild(details);
+    });
+  }
+
+  function connectRunStream(runID) {
+    if (activeEventSource) {
+      activeEventSource.close();
+      activeEventSource = null;
+    }
+    const indicator = document.getElementById("sse-indicator");
+    if (indicator) indicator.textContent = "Connecting…";
+
+    const es = new EventSource(`/api/runs/${encodeURIComponent(runID)}/events`);
+    activeEventSource = es;
+
+    es.onopen = () => {
+      if (indicator) indicator.textContent = "Live stream connected";
+    };
+    es.onerror = () => {
+      if (indicator) indicator.textContent = "Stream closed";
+    };
+
+    const handleSnapshot = (ev) => {
+      const parsed = JSON.parse(ev.data);
+      if (parsed.snapshot) renderRunSnapshot(parsed.snapshot);
+    };
+    es.addEventListener("snapshot", handleSnapshot);
+    es.addEventListener("run", (ev) => {
+      handleSnapshot(ev);
+      es.close();
+      if (indicator) indicator.textContent = "Completed";
+    });
+    es.addEventListener("step", (ev) => {
+      const parsed = JSON.parse(ev.data);
+      if (!currentRunSnapshot || !parsed.step) return;
+      const idx = currentRunSnapshot.steps.findIndex((s) => s.id === parsed.step.id);
+      if (idx >= 0) {
+        currentRunSnapshot.steps[idx] = parsed.step;
+        const done = currentRunSnapshot.steps.filter((s) => s.status === "succeeded" || s.status === "failed" || s.status === "skipped").length;
+        currentRunSnapshot.progress_percent = Math.floor((done * 100) / currentRunSnapshot.steps.length);
+        renderRunSnapshot(currentRunSnapshot);
+      }
+    });
+    es.addEventListener("log", (ev) => {
+      const parsed = JSON.parse(ev.data);
+      if (!currentRunSnapshot || !parsed.log) return;
+      const step = currentRunSnapshot.steps.find((s) => s.id === parsed.log.step_id);
+      if (step) {
+        step.logs = step.logs || [];
+        step.logs.push(parsed.log);
+        renderRunSnapshot(currentRunSnapshot);
+      }
+    });
+  }
+
+  const btnStartInstall = document.getElementById("btn-start-install");
+  if (btnStartInstall) {
+    btnStartInstall.addEventListener("click", async () => {
+      try {
+        const snap = await fetchJSON("/api/runs", {
+          method: "POST",
+          body: JSON.stringify(collectConfig()),
+        });
+        activeRunID = snap.id;
+        renderRunSnapshot(snap);
+        activateSection("progress");
+        connectRunStream(snap.id);
+      } catch (err) {
+        showBanner("preflight-banner", err.message, "error");
+      }
+    });
+  }
+
+  const btnCancelRun = document.getElementById("btn-cancel-run");
+  if (btnCancelRun) {
+    btnCancelRun.addEventListener("click", async () => {
+      if (!activeRunID) return;
+      try {
+        await fetchJSON(`/api/runs/${encodeURIComponent(activeRunID)}/cancel`, { method: "POST" });
+      } catch (err) {
+        showBanner("progress-banner", err.message, "error");
+      }
+    });
+  }
+
+  const btnRetryRun = document.getElementById("btn-retry-run");
+  if (btnRetryRun) {
+    btnRetryRun.addEventListener("click", async () => {
+      if (!activeRunID) return;
+      try {
+        const snap = await fetchJSON(`/api/runs/${encodeURIComponent(activeRunID)}/retry`, { method: "POST" });
+        renderRunSnapshot(snap);
+        connectRunStream(activeRunID);
+      } catch (err) {
+        showBanner("progress-banner", err.message, "error");
+      }
+    });
+  }
+
   // Bootstrap defaults on load
   fetchJSON("/api/config/defaults")
     .then((def) => {

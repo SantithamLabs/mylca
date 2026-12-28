@@ -55,6 +55,8 @@ type Options struct {
 	SpritesBaseURL string
 	// HTTPClient overrides the outbound HTTP client used for Fly/Sprites API calls.
 	HTTPClient *http.Client
+	// StepSpecs optionally overrides the provisioning step graph (for tests).
+	StepSpecs func(cfg ValidatedConfig) []StepSpec
 	// RegisterRoutes allows higher-level installer features to register additional
 	// routes on the server's mux before middleware is applied.
 	RegisterRoutes func(mux *http.ServeMux, s *Server)
@@ -204,6 +206,7 @@ type Server struct {
 	staticFS  fs.FS
 	lifecycle *Lifecycle
 	auth      *authSession
+	engine    *Engine
 
 	mu         sync.RWMutex
 	port       int
@@ -238,13 +241,19 @@ func NewServer(opts Options) (*Server, error) {
 		logger = log.Default()
 	}
 
+	lifecycle := &Lifecycle{}
+	stepFactory := opts.StepSpecs
+	if stepFactory == nil {
+		stepFactory = defaultStepSpecs
+	}
 	s := &Server{
 		csrfToken: token,
 		logger:    logger,
 		tmpl:      tmpl,
 		staticFS:  staticFS,
-		lifecycle: &Lifecycle{},
+		lifecycle: lifecycle,
 		auth:      newAuthSession(opts),
+		engine:    NewEngine(lifecycle, stepFactory),
 		port:      opts.Port,
 	}
 
@@ -260,6 +269,11 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("POST /api/config/webhook-secret", s.handleGenerateWebhookSecret)
 	mux.HandleFunc("POST /api/config/validate", s.handleConfigValidate)
 	mux.HandleFunc("POST /api/preflight", s.handlePreflight)
+	mux.HandleFunc("POST /api/runs", s.handleStartRun)
+	mux.HandleFunc("GET /api/runs/{id}", s.handleGetRun)
+	mux.HandleFunc("POST /api/runs/{id}/cancel", s.handleCancelRun)
+	mux.HandleFunc("POST /api/runs/{id}/retry", s.handleRetryRun)
+	mux.HandleFunc("GET /api/runs/{id}/events", s.handleRunEvents)
 	if opts.RegisterRoutes != nil {
 		opts.RegisterRoutes(mux, s)
 	}
@@ -490,6 +504,10 @@ func (s *Server) validCSRFToken(r *http.Request) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(provided), []byte(s.csrfToken)) == 1
+}
+
+func defaultStepSpecs(_ ValidatedConfig) []StepSpec {
+	return nil
 }
 
 func generateCSRFToken() (string, error) {
