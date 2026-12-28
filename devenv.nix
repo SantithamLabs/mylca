@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ pkgs, config, ... }:
 
 let
   go = pkgs.go_1_27.overrideAttrs (finalAttrs: _: {
@@ -31,7 +31,17 @@ in
     go
     flyctl
     gh
+    git
+    python313
+    uv
   ];
 
   env.GOTOOLCHAIN = "local";
+  env.UV_PYTHON = "${pkgs.python313}/bin/python3";
+  env.UV_PYTHON_DOWNLOADS = "never";
+  env.MYLCA_AGENT_SERVER = "${config.devenv.root}/.venv/bin/agent-server";
+
+  enterTest = ''
+    go test ./...
+  '';
 }

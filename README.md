@@ -123,3 +123,14 @@ The tests use divergent local repositories, a Smart HTTP gateway and a simulated
 Worker turns require `GITHUB_ORG_ID`, `GITHUB_BOT_LOGIN`, `GITHUB_API_CONNECTOR_ID` and `GITHUB_GIT_CONNECTOR_ID`. Set only the Connector IDs in the guest. Keep credentials in the gateway.
 
 The E07 agent adapter receives the pinned checkout at `/workspace/project`, current GitHub context and review diff. It must commit coding changes on detached HEAD and report JSON with a nonempty `summary` and an `outcome` of `PUSHED`, `NO_CHANGES`, `BLOCKED`, `COMMENT`, `REQUEST_CHANGES` or `REPLIED` as appropriate. Include a short `reason` for `BLOCKED`. Here `PUSHED` requests publication. The sidecar verifies the commit, pushes and confirms the PR before reporting success. The adapter must provide tool exit verification before publication or checkout reuse.
+
+## Worker Agent Server development
+
+Devenv supplies Python 3.13 and uv. The project locks Agent Server, SDK and tools together in `uv.lock`. To install the local runtime and check conversation persistence on loopback, run
+
+```sh
+devenv shell -- uv sync --frozen
+devenv shell -- env MYLCA_TEST_AGENT_SERVER=1 go test -v ./internal/openhands
+```
+
+The standard `devenv shell -- go test ./...` suite uses local fixtures and requires no provider credentials or Python package downloads. The Worker launches the pinned executable from `MYLCA_AGENT_SERVER` (set by devenv) or `agent-server` on the template's PATH. The server binds to loopback on port 8000. Its conversation files and logs live under `/workspace/.context`.

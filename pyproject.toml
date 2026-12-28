@@ -1,0 +1,9 @@
+[project]
+name = "mylca-worker"
+version = "0.0.0"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "openhands-agent-server==1.73.1",
+  "openhands-sdk==1.73.1",
+  "openhands-tools==1.73.1",
+]
