@@ -94,7 +94,7 @@ func (f *Gateway) RoundTrip(req *http.Request) (*http.Response, error) {
 		return w.Result(), nil
 	}
 	body, ok := f.routes[key]
-	if !ok || req.Method != "GET" {
+	if !ok || (req.Method != "GET" && !(key == "graphql" && req.Method == "POST")) {
 		f.t.Errorf("unexpected gateway call %s %s", req.Method, key)
 		return nil, errors.New("unexpected gateway call")
 	}

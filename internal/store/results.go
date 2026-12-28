@@ -176,6 +176,11 @@ func (s *Store) CommitTurnResult(ctx context.Context, turnID, spriteName string,
 			return fmt.Errorf("apply turn outcome to task: %w", err)
 		}
 
+		if newSHA != "" && newSHA != ct.Task.LastPushedSHA {
+			if err := tx.scheduleCI(ctx, ct.Task.ID, now); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.sql.ExecContext(ctx, `INSERT INTO pending_acks (turn_id, sprite_name, created_at)
 			VALUES (?, ?, ?) ON CONFLICT(turn_id) DO NOTHING`, turnID, spriteName, nowTS); err != nil {
 			return fmt.Errorf("record pending ack: %w", err)

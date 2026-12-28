@@ -193,6 +193,11 @@ func (s *Scheduler) drain(ctx context.Context, round int, sweep bool) (time.Time
 		}
 	}
 
+	if sweep {
+		if err := s.state.ScheduleCI(ctx, s.now()); err != nil {
+			return time.Time{}, err
+		}
+	}
 	var cursor int64
 	var next time.Time
 	var failures []error
@@ -264,7 +269,7 @@ func (s *Scheduler) route(ctx context.Context, d store.Delivery, delay time.Dura
 		}
 	}
 
-	now := time.Now()
+	now := s.now()
 	retryAt := plan.retryAt
 	if plan.action == retryDelivery && retryAt.IsZero() {
 		retryAt = now.Add(delay)

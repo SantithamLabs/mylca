@@ -45,6 +45,8 @@ type router struct {
 func (r router) prepare(ctx context.Context, d store.Delivery, task store.Task) (decision, error) {
 	event := d.Event
 	switch event.EventType {
+	case "workflow_run", "ci":
+		return r.ci(ctx, event, task)
 	case "issues":
 		if event.Action != "assigned" || event.Assignee == nil || !strings.EqualFold(event.Assignee.Login, r.cfg.GitHubBotLogin) {
 			return decision{action: ignore}, nil
@@ -65,7 +67,7 @@ func (r router) prepare(ctx context.Context, d store.Delivery, task store.Task) 
 	case "issue_comment", "pull_request_review_comment":
 		return r.routeComment(d, task), nil
 	default:
-		// Preserve CI completions for E08.
+
 		return decision{action: deferDelivery}, nil
 	}
 

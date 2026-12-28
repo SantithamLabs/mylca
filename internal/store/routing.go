@@ -56,8 +56,18 @@ func (s *Store) RoutingTask(ctx context.Context, event github.Event) (Task, erro
 }
 
 func routingTask(ctx context.Context, db taskReader, event github.Event) (Task, error) {
-	if event.EventType == "workflow_run" || (event.EventType == "pull_request" && event.Action == "closed") {
-		// Workflows have no issue/PR number. Closures were applied at intake.
+	if event.EventType == "workflow_run" || event.EventType == "ci" {
+		w := event.WorkflowRun
+		if w == nil || w.HeadRepoID <= 0 || w.HeadBranch == "" {
+			return Task{}, nil
+		}
+		task, err := scanTask(db.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM tasks WHERE repo_id=? AND fork_repo_id=? AND branch_name=? AND is_bot_authored_pr=1 AND state!='DESTROYED'`, event.RepoID, w.HeadRepoID, w.HeadBranch))
+		if errors.Is(err, sql.ErrNoRows) {
+			return Task{}, nil
+		}
+		return task, err
+	}
+	if event.EventType == "pull_request" && event.Action == "closed" {
 		return Task{}, nil
 	}
 	task, err := lookupTask(ctx, db, event)

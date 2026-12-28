@@ -74,6 +74,7 @@ func newE2EHarness(t *testing.T, start time.Time) *e2eHarness {
 		billBody:   `{"organization":"my-fly-org","period":{"start":"2026-12-01T00:00:00Z","end":"2027-01-01T00:00:00Z","usage_cents":100}}`,
 	}
 
+	h.gh.SetRoute("graphql", "unavailable")
 	// Add a second public repository (ID 13) with explicit bot grant and public fork (ID 45).
 	h.gh.SetRoute("repositories/13", `{"id":13,"name":"public-repo","owner":{"type":"Organization","id":42,"login":"org"},"visibility":"public","default_branch":"main","permissions":{"pull":true,"push":false}}`)
 	h.gh.SetRoute("user/repos/1", `[{"id":13}]`)
@@ -318,16 +319,16 @@ type e2eSidecarFake struct {
 	t      *testing.T
 	record func(string)
 
-	mu                 sync.Mutex
-	accepted           map[string]sidecar.DispatchRequest // turnID -> dispatch
-	results            map[string]sidecar.TurnResult      // turnID -> completed result
-	acked              map[string]bool                    // turnID -> acked
-	cancelled          map[string]int                     // turnID -> cancel request count
-	dispatches         []sidecar.DispatchRequest
-	dropNextDispatch   bool
-	failNextDelete     bool
-	sidecarRequestCnt  int
-	deleteCallsByTurn  map[string]int
+	mu                sync.Mutex
+	accepted          map[string]sidecar.DispatchRequest // turnID -> dispatch
+	results           map[string]sidecar.TurnResult      // turnID -> completed result
+	acked             map[string]bool                    // turnID -> acked
+	cancelled         map[string]int                     // turnID -> cancel request count
+	dispatches        []sidecar.DispatchRequest
+	dropNextDispatch  bool
+	failNextDelete    bool
+	sidecarRequestCnt int
+	deleteCallsByTurn map[string]int
 }
 
 func newE2ESidecarFake(t *testing.T, record func(string)) *e2eSidecarFake {
