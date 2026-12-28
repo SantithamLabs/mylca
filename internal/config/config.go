@@ -11,7 +11,11 @@ import (
 	"time"
 )
 
-const DefaultReviewCoalesceWindow = 5 * time.Second
+const (
+	DefaultReviewCoalesceWindow = 5 * time.Second
+	DefaultLeaseTTL             = 10 * time.Minute
+	DefaultLeaseRenewEvery      = 3 * time.Minute
+)
 
 type Config struct {
 	GitHubWebhookSecret  string
@@ -41,6 +45,8 @@ type Worker struct {
 	GitHubOrgID          int64
 	GitHubAPIConnectorID string
 	GitHubGitConnectorID string
+	LeaseTTL             time.Duration
+	LeaseRenewEvery      time.Duration
 }
 
 func LoadWorker() (Worker, error) {
@@ -59,6 +65,8 @@ func loadWorker(lookupEnv func(string) (string, bool)) (Worker, error) {
 		GitHubBotLogin:       login,
 		GitHubAPIConnectorID: strings.TrimSpace(apiID),
 		GitHubGitConnectorID: strings.TrimSpace(gitID),
+		LeaseTTL:             DefaultLeaseTTL,
+		LeaseRenewEvery:      DefaultLeaseRenewEvery,
 	}
 	// Discovery only requires the bot login. VerifyUpstream fails closed
 	// without the organization ID.
@@ -67,6 +75,24 @@ func loadWorker(lookupEnv func(string) (string, bool)) (Worker, error) {
 		if err != nil {
 			return Worker{}, err
 		}
+	}
+	for _, setting := range []struct {
+		name string
+		dest *time.Duration
+	}{
+		{"LEASE_TTL", &cfg.LeaseTTL},
+		{"LEASE_RENEW_EVERY", &cfg.LeaseRenewEvery},
+	} {
+		if raw, ok := lookupEnv(setting.name); ok {
+			value, err := time.ParseDuration(raw)
+			if err != nil || value <= 0 {
+				return Worker{}, fmt.Errorf("%s must be a positive Go duration", setting.name)
+			}
+			*setting.dest = value
+		}
+	}
+	if cfg.LeaseRenewEvery >= cfg.LeaseTTL {
+		return Worker{}, errors.New("LEASE_RENEW_EVERY must be shorter than LEASE_TTL")
 	}
 	return cfg, nil
 }
@@ -114,8 +140,8 @@ func load(lookupEnv func(string) (string, bool)) (Config, error) {
 		DefaultModel:          "gemini-flash-lite",
 		StateDBPath:           "/var/lib/orchestrator/state.db",
 		IdleTimeoutMS:         30_000,
-		LeaseTTL:              10 * time.Minute,
-		LeaseRenewEvery:       3 * time.Minute,
+		LeaseTTL:              DefaultLeaseTTL,
+		LeaseRenewEvery:       DefaultLeaseRenewEvery,
 		MaxConcurrentWorkers:  2,
 		FlyMonthlyBudgetCents: 1_800,
 		TurnTimeout:           20 * time.Minute,

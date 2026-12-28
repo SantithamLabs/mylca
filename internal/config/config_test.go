@@ -164,7 +164,11 @@ func TestLoadWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantMinimal := Worker{GitHubBotLogin: "Team-Agent7"}
+	wantMinimal := Worker{
+		GitHubBotLogin:  "Team-Agent7",
+		LeaseTTL:        DefaultLeaseTTL,
+		LeaseRenewEvery: DefaultLeaseRenewEvery,
+	}
 	if got != wantMinimal {
 		t.Errorf("minimal loadWorker = %+v, want %+v", got, wantMinimal)
 	}
@@ -174,6 +178,8 @@ func TestLoadWorker(t *testing.T) {
 		"GITHUB_ORG_ID":           "42",
 		"GITHUB_API_CONNECTOR_ID": " oauth-bot ",
 		"GITHUB_GIT_CONNECTOR_ID": "\tgit-bot\n",
+		"LEASE_TTL":               "5m",
+		"LEASE_RENEW_EVERY":       "1m",
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -183,6 +189,8 @@ func TestLoadWorker(t *testing.T) {
 		GitHubOrgID:          42,
 		GitHubAPIConnectorID: "oauth-bot",
 		GitHubGitConnectorID: "git-bot",
+		LeaseTTL:             5 * time.Minute,
+		LeaseRenewEvery:      1 * time.Minute,
 	}
 	if got != wantFull {
 		t.Errorf("full loadWorker = %+v, want %+v", got, wantFull)
@@ -198,6 +206,10 @@ func TestLoadWorker(t *testing.T) {
 		{name: "bot mention", env: map[string]string{"GITHUB_BOT_LOGIN": "@codehelper"}, want: "GITHUB_BOT_LOGIN must be a GitHub username without @"},
 		{name: "zero org ID", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "GITHUB_ORG_ID": "0"}, want: "GITHUB_ORG_ID must be a positive decimal integer"},
 		{name: "malformed org ID", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "GITHUB_ORG_ID": "org"}, want: "GITHUB_ORG_ID must be a positive decimal integer"},
+		{name: "negative lease TTL", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "LEASE_TTL": "-1m"}, want: "LEASE_TTL must be a positive Go duration"},
+		{name: "zero renew interval", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "LEASE_RENEW_EVERY": "0s"}, want: "LEASE_RENEW_EVERY must be a positive Go duration"},
+		{name: "renew at expiry", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "LEASE_RENEW_EVERY": "10m"}, want: "LEASE_RENEW_EVERY must be shorter than LEASE_TTL"},
+		{name: "renew after expiry", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "LEASE_TTL": "2m"}, want: "LEASE_RENEW_EVERY must be shorter than LEASE_TTL"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg, err := loadWorker(lookup(test.env))
