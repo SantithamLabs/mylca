@@ -166,6 +166,7 @@ func TestLoadWorker(t *testing.T) {
 	}
 	wantMinimal := Worker{
 		GitHubBotLogin:  "Team-Agent7",
+		WorkspaceDir:    DefaultWorkspaceDir,
 		LeaseTTL:        DefaultLeaseTTL,
 		LeaseRenewEvery: DefaultLeaseRenewEvery,
 	}
@@ -178,6 +179,7 @@ func TestLoadWorker(t *testing.T) {
 		"GITHUB_ORG_ID":           "42",
 		"GITHUB_API_CONNECTOR_ID": " oauth-bot ",
 		"GITHUB_GIT_CONNECTOR_ID": "\tgit-bot\n",
+		"WORKSPACE_DIR":           "/tmp/worker-workspace",
 		"LEASE_TTL":               "5m",
 		"LEASE_RENEW_EVERY":       "1m",
 	}))
@@ -189,6 +191,7 @@ func TestLoadWorker(t *testing.T) {
 		GitHubOrgID:          42,
 		GitHubAPIConnectorID: "oauth-bot",
 		GitHubGitConnectorID: "git-bot",
+		WorkspaceDir:         "/tmp/worker-workspace",
 		LeaseTTL:             5 * time.Minute,
 		LeaseRenewEvery:      1 * time.Minute,
 	}
@@ -206,6 +209,7 @@ func TestLoadWorker(t *testing.T) {
 		{name: "bot mention", env: map[string]string{"GITHUB_BOT_LOGIN": "@codehelper"}, want: "GITHUB_BOT_LOGIN must be a GitHub username without @"},
 		{name: "zero org ID", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "GITHUB_ORG_ID": "0"}, want: "GITHUB_ORG_ID must be a positive decimal integer"},
 		{name: "malformed org ID", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "GITHUB_ORG_ID": "org"}, want: "GITHUB_ORG_ID must be a positive decimal integer"},
+		{name: "blank workspace dir", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "WORKSPACE_DIR": " "}, want: "WORKSPACE_DIR must be a directory path"},
 		{name: "negative lease TTL", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "LEASE_TTL": "-1m"}, want: "LEASE_TTL must be a positive Go duration"},
 		{name: "zero renew interval", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "LEASE_RENEW_EVERY": "0s"}, want: "LEASE_RENEW_EVERY must be a positive Go duration"},
 		{name: "renew at expiry", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "LEASE_RENEW_EVERY": "10m"}, want: "LEASE_RENEW_EVERY must be shorter than LEASE_TTL"},

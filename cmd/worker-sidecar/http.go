@@ -4,34 +4,22 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"time"
-
-	"github.com/dkh/mylca/internal/config"
-	"github.com/dkh/mylca/internal/connectors"
-	"github.com/dkh/mylca/internal/github"
 )
 
 const turnsPath = "/internal/v1/turns"
 
-// Only normalized metadata crosses the service boundary. In particular,
-// Connector selection comes from the Worker template, never the caller.
-type dispatch struct {
-	TurnID     string       `json:"turn_id"`
-	Mode       string       `json:"mode"`
-	Model      string       `json:"model"`
-	Event      github.Event `json:"event"`
-	DeadlineAt time.Time    `json:"deadline_at"`
-}
-
-func newHandler(cfg config.Worker, gateway connectors.Gateway) http.Handler {
+func (s *sidecar) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	// These lookups are local even when discovery is down. Until durable
-	// acceptance is implemented there are no turns to retrieve or change.
-	unknownTurn := func(w http.ResponseWriter, _ *http.Request) {
+	// These lookups are local even when discovery is down.
+	unknownTurn := func(w http.ResponseWriter, r *http.Request) {
+		if !validTurnID(r.PathValue("turn_id")) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		http.Error(w, "turn not found", http.StatusNotFound)
 	}
 	mux.HandleFunc("GET "+turnsPath+"/{turn_id}/result", unknownTurn)
@@ -46,21 +34,22 @@ func newHandler(cfg config.Worker, gateway connectors.Gateway) http.Handler {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		var needsGit bool
-		switch turn.Mode {
-		case "CODE", "REVIEW", "REPLY":
-			needsGit = true
-		case "NOTICE": // API only.
+		needsGit, err := normalizeAndValidateDispatch(&turn)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		out := s.acceptTurn(r.Context(), turn, needsGit)
+		switch out.status {
+		case http.StatusAccepted:
+			w.WriteHeader(http.StatusAccepted)
+		case http.StatusOK:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(out.body)
 		default:
-			w.WriteHeader(http.StatusBadRequest)
-			return
+			http.Error(w, out.errMsg, out.status)
 		}
-		if _, err := github.ConnectWorker(r.Context(), gateway, cfg, needsGit); err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		// E04-03 must persist the dispatch and acquire a lease before a 202.
-		w.WriteHeader(http.StatusNotImplemented)
 	})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

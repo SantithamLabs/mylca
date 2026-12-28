@@ -8,6 +8,7 @@ import (
 
 	"github.com/dkh/mylca/internal/config"
 	"github.com/dkh/mylca/internal/connectors"
+	"github.com/dkh/mylca/internal/lease"
 )
 
 func main() {
@@ -15,9 +16,24 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	leases, err := lease.New(lease.Options{
+		TTL:        cfg.LeaseTTL,
+		RenewEvery: cfg.LeaseRenewEvery,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	sc, err := newSidecar(sidecarOptions{
+		Config:  cfg,
+		Gateway: connectors.Gateway{},
+		Leases:  leases,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
 	server := &http.Server{
 		Addr:              ":8001",
-		Handler:           newHandler(cfg, connectors.Gateway{}),
+		Handler:           sc.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 	}

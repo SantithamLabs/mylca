@@ -15,6 +15,7 @@ const (
 	DefaultReviewCoalesceWindow = 5 * time.Second
 	DefaultLeaseTTL             = 10 * time.Minute
 	DefaultLeaseRenewEvery      = 3 * time.Minute
+	DefaultWorkspaceDir         = "/workspace"
 )
 
 type Config struct {
@@ -45,6 +46,7 @@ type Worker struct {
 	GitHubOrgID          int64
 	GitHubAPIConnectorID string
 	GitHubGitConnectorID string
+	WorkspaceDir         string
 	LeaseTTL             time.Duration
 	LeaseRenewEvery      time.Duration
 }
@@ -65,8 +67,15 @@ func loadWorker(lookupEnv func(string) (string, bool)) (Worker, error) {
 		GitHubBotLogin:       login,
 		GitHubAPIConnectorID: strings.TrimSpace(apiID),
 		GitHubGitConnectorID: strings.TrimSpace(gitID),
+		WorkspaceDir:         DefaultWorkspaceDir,
 		LeaseTTL:             DefaultLeaseTTL,
 		LeaseRenewEvery:      DefaultLeaseRenewEvery,
+	}
+	if path, ok := lookupEnv("WORKSPACE_DIR"); ok {
+		if strings.TrimSpace(path) == "" {
+			return Worker{}, errors.New("WORKSPACE_DIR must be a directory path")
+		}
+		cfg.WorkspaceDir = path
 	}
 	// Discovery only requires the bot login. VerifyUpstream fails closed
 	// without the organization ID.

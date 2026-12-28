@@ -1,19 +1,23 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/dkh/mylca/internal/config"
 	"github.com/dkh/mylca/internal/connectors"
+	"github.com/dkh/mylca/internal/lease"
 )
 
 type fakeGateway struct {
@@ -107,17 +111,86 @@ func (g *fakeGateway) resetCalls() {
 	g.calls = nil
 }
 
-func testWorkerConfig() config.Worker {
+type noopLeaseRunner struct {
+	mu    sync.Mutex
+	calls []string
+	err   error
+}
+
+func (r *noopLeaseRunner) Run(_ context.Context, name string, args ...string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, name+" "+strings.Join(args, " "))
+	return r.err
+}
+
+func (r *noopLeaseRunner) snapshotCalls() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.calls)
+}
+
+var fixedTestNow = time.Date(2026, 12, 28, 18, 0, 0, 0, time.UTC)
+
+func testWorkerConfig(workspace string) config.Worker {
 	return config.Worker{
 		GitHubBotLogin:       "helper-bot",
 		GitHubOrgID:          42,
 		GitHubAPIConnectorID: "oauth-bot",
 		GitHubGitConnectorID: "git-bot",
+		WorkspaceDir:         workspace,
+		LeaseTTL:             config.DefaultLeaseTTL,
+		LeaseRenewEvery:      config.DefaultLeaseRenewEvery,
 	}
 }
 
+func newTestSidecar(t *testing.T, cfg config.Worker, fg *fakeGateway, lr lease.Runner, runTurn turnRunner) *sidecar {
+	t.Helper()
+	if lr == nil {
+		lr = &noopLeaseRunner{}
+	}
+	leases, err := lease.New(lease.Options{
+		TTL:        cfg.LeaseTTL,
+		RenewEvery: cfg.LeaseRenewEvery,
+		Runner:     lr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := newSidecar(sidecarOptions{
+		Config:  cfg,
+		Gateway: connectors.Gateway{Transport: fg},
+		Leases:  leases,
+		Now:     func() time.Time { return fixedTestNow },
+		RunTurn: runTurn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sc.Shutdown)
+	return sc
+}
+
+func turnBodyFor(turnID, mode string, deadline time.Time) string {
+	var event string
+	switch mode {
+	case "CODE":
+		event = `{"delivery_id":"d1","event_type":"issues","action":"assigned","repo_id":12,"repo_full_name":"org/repo","fork_repo_id":44,"issue_number":7}`
+	case "REVIEW":
+		event = `{"delivery_id":"d1","event_type":"pull_request","action":"review_requested","repo_id":12,"repo_full_name":"org/repo","pr_number":7}`
+	case "REPLY":
+		event = `{"delivery_id":"d1","event_type":"issue_comment","action":"created","repo_id":12,"repo_full_name":"org/repo","pr_number":7}`
+	case "NOTICE":
+		event = `{"delivery_id":"d1","event_type":"workflow_run","action":"completed","repo_id":12,"repo_full_name":"org/repo","pr_number":7}`
+	default:
+		event = `{"delivery_id":"d1","event_type":"issues","action":"assigned","repo_id":12,"repo_full_name":"org/repo","fork_repo_id":44,"issue_number":7}`
+	}
+	return fmt.Sprintf(`{"turn_id":%q,"mode":%q,"model":"gemini-flash-lite","event":%s,"deadline_at":%q}`,
+		turnID, mode, event, deadline.UTC().Format(time.RFC3339Nano))
+}
+
 func turnBody(mode string) string {
-	return fmt.Sprintf(`{"turn_id":"turn-1","mode":%q,"model":"gemini-flash-lite","event":{"delivery_id":"d1","event_type":"issues","action":"assigned","repo_id":12,"repo_full_name":"org/repo"},"deadline_at":"2026-12-28T19:00:00Z"}`, mode)
+	return turnBodyFor("turn-1", mode, fixedTestNow.Add(20*time.Minute))
 }
 
 func assertDirEmpty(t *testing.T, dir string) {
@@ -133,11 +206,10 @@ func assertDirEmpty(t *testing.T, dir string) {
 
 func TestReadinessAndLocalRoutesDuringConnectorOutage(t *testing.T) {
 	workspace := t.TempDir()
-	t.Chdir(workspace)
-
 	fg := newFakeGateway(t)
 	fg.listErr = errors.New("gateway unreachable")
-	handler := newHandler(config.Worker{GitHubBotLogin: "helper-bot"}, connectors.Gateway{Transport: fg})
+	sc := newTestSidecar(t, config.Worker{GitHubBotLogin: "helper-bot", WorkspaceDir: workspace}, fg, nil, nil)
+	handler := sc.Handler()
 
 	for _, tc := range []struct {
 		name   string
@@ -171,10 +243,9 @@ func TestReadinessAndLocalRoutesDuringConnectorOutage(t *testing.T) {
 
 func TestRejectCredentialsInProtocol(t *testing.T) {
 	workspace := t.TempDir()
-	t.Chdir(workspace)
-
 	fg := newFakeGateway(t)
-	handler := newHandler(testWorkerConfig(), connectors.Gateway{Transport: fg})
+	sc := newTestSidecar(t, testWorkerConfig(workspace), fg, nil, nil)
+	handler := sc.Handler()
 
 	const secret = "ghp_super_secret_token"
 
@@ -312,12 +383,13 @@ func TestTurnDiscoveryConditionalGitAndFailClosed(t *testing.T) {
 
 	for _, mode := range []string{"CODE", "REVIEW", "REPLY", "NOTICE"} {
 		t.Run("valid "+mode, func(t *testing.T) {
+			workspace := t.TempDir()
 			fg := newFakeGateway(t)
-			handler := newHandler(testWorkerConfig(), connectors.Gateway{Transport: fg})
+			sc := newTestSidecar(t, testWorkerConfig(workspace), fg, nil, nil)
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, turnsPath, strings.NewReader(turnBody(mode))))
-			if rec.Code != http.StatusNotImplemented {
-				t.Fatalf("mode %s status = %d, want 501 after successful discovery (body=%q)", mode, rec.Code, rec.Body.String())
+			sc.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, turnsPath, strings.NewReader(turnBody(mode))))
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("mode %s status = %d, want 202 (body=%q)", mode, rec.Code, rec.Body.String())
 			}
 			want := []string{"GET /v1/gateway/list", "GET /v1/gateway/oauth-v1/user"}
 			if got := fg.snapshotCalls(); !slices.Equal(got, want) {
@@ -328,21 +400,25 @@ func TestTurnDiscoveryConditionalGitAndFailClosed(t *testing.T) {
 
 	// When the Git Connector is absent or restricted, NOTICE still succeeds while Git-requiring modes fail closed.
 	t.Run("NOTICE without Git connector vs Git modes", func(t *testing.T) {
+		workspace := t.TempDir()
 		fg := newFakeGateway(t)
 		fg.listBody = `{"connections":[{"id":"oauth-bot","provider":"github","connection_type":"oauth","gateway_base_url":"http://sprite.internal/v1/gateway/oauth-v1"}],
 			"restricted":[{"id":"git-bot","provider":"custom_api"}]}`
-		handler := newHandler(testWorkerConfig(), connectors.Gateway{Transport: fg})
+		sc := newTestSidecar(t, testWorkerConfig(workspace), fg, nil, nil)
+		handler := sc.Handler()
 
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, turnsPath, strings.NewReader(turnBody("NOTICE"))))
-		if rec.Code != http.StatusNotImplemented {
-			t.Fatalf("NOTICE without git connector = %d, want 501", rec.Code)
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, turnsPath, strings.NewReader(turnBodyFor("notice-1", "NOTICE", fixedTestNow.Add(20*time.Minute)))))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("NOTICE without git connector = %d, want 202", rec.Code)
 		}
+		sc.Shutdown()
 
 		for _, mode := range []string{"CODE", "REVIEW", "REPLY"} {
 			fg.resetCalls()
+			scMode := newTestSidecar(t, testWorkerConfig(t.TempDir()), fg, nil, nil)
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, turnsPath, strings.NewReader(turnBody(mode))))
+			scMode.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, turnsPath, strings.NewReader(turnBody(mode))))
 			if rec.Code != http.StatusServiceUnavailable {
 				t.Fatalf("%s without git connector = %d, want 503", mode, rec.Code)
 			}
@@ -385,38 +461,45 @@ func TestTurnDiscoveryConditionalGitAndFailClosed(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
 			fg := newFakeGateway(t)
 			tc.setup(fg)
-			handler := newHandler(testWorkerConfig(), connectors.Gateway{Transport: fg})
+			lr := &noopLeaseRunner{}
+			sc := newTestSidecar(t, testWorkerConfig(workspace), fg, lr, nil)
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, turnsPath, strings.NewReader(turnBody("CODE"))))
+			sc.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, turnsPath, strings.NewReader(turnBody("CODE"))))
 			if rec.Code != http.StatusServiceUnavailable {
 				t.Fatalf("status = %d, want 503", rec.Code)
 			}
 			if strings.Contains(rec.Body.String(), sentinel) {
 				t.Fatalf("response leaked sensitive gateway data: %q", rec.Body.String())
 			}
+			if calls := lr.snapshotCalls(); len(calls) != 0 {
+				t.Fatalf("failed discovery acquired lease: %v", calls)
+			}
+			assertDirEmpty(t, workspace)
 		})
 	}
 }
 
 func TestHostRotationAndSidecarRestartRecoveryOverHTTP(t *testing.T) {
 	workspace := t.TempDir()
-	t.Chdir(workspace)
 
 	t.Setenv("GITHUB_BOT_LOGIN", "helper-bot")
 	t.Setenv("GITHUB_ORG_ID", "42")
 	t.Setenv("GITHUB_API_CONNECTOR_ID", "oauth-bot")
 	t.Setenv("GITHUB_GIT_CONNECTOR_ID", "git-bot")
+	t.Setenv("WORKSPACE_DIR", workspace)
 
 	fg := newFakeGateway(t)
-	startSidecar := func() *httptest.Server {
+	startSidecar := func() (*httptest.Server, *sidecar) {
 		t.Helper()
 		cfg, err := config.LoadWorker()
 		if err != nil {
 			t.Fatal(err)
 		}
-		return httptest.NewServer(newHandler(cfg, connectors.Gateway{Transport: fg}))
+		sc := newTestSidecar(t, cfg, fg, nil, nil)
+		return httptest.NewServer(sc.Handler()), sc
 	}
 
 	do := func(client *http.Client, method, url, body string) (int, string) {
@@ -441,16 +524,17 @@ func TestHostRotationAndSidecarRestartRecoveryOverHTTP(t *testing.T) {
 		return resp.StatusCode, string(b)
 	}
 
-	srv := startSidecar()
+	srv, sc := startSidecar()
 	client := srv.Client()
 
 	// 1. Initial discovery works on v1 prefixes.
 	if status, _ := do(client, http.MethodGet, srv.URL+"/readyz", ""); status != http.StatusNoContent {
 		t.Fatalf("readyz = %d, want 204", status)
 	}
-	if status, body := do(client, http.MethodPost, srv.URL+turnsPath, turnBody("CODE")); status != http.StatusNotImplemented {
-		t.Fatalf("initial turn = %d (%q), want 501", status, body)
+	if status, body := do(client, http.MethodPost, srv.URL+turnsPath, turnBodyFor("turn-v1", "CODE", fixedTestNow.Add(20*time.Minute))); status != http.StatusAccepted {
+		t.Fatalf("initial turn = %d (%q), want 202", status, body)
 	}
+	sc.Shutdown()
 
 	// 2. Connector outage: readiness & local ops stay up while turns fail closed.
 	fg.mu.Lock()
@@ -462,19 +546,19 @@ func TestHostRotationAndSidecarRestartRecoveryOverHTTP(t *testing.T) {
 	if status, _ := do(client, http.MethodGet, srv.URL+"/readyz", ""); status != http.StatusNoContent {
 		t.Fatalf("readyz during outage = %d, want 204", status)
 	}
-	if status, _ := do(client, http.MethodGet, srv.URL+turnsPath+"/turn-1/result", ""); status != http.StatusNotFound {
+	if status, _ := do(client, http.MethodGet, srv.URL+turnsPath+"/unknown/result", ""); status != http.StatusNotFound {
 		t.Fatalf("result during outage = %d, want 404", status)
 	}
-	if status, _ := do(client, http.MethodDelete, srv.URL+turnsPath+"/turn-1", ""); status != http.StatusNotFound {
+	if status, _ := do(client, http.MethodDelete, srv.URL+turnsPath+"/unknown", ""); status != http.StatusNotFound {
 		t.Fatalf("delete during outage = %d, want 404", status)
 	}
-	if status, _ := do(client, http.MethodPost, srv.URL+turnsPath+"/turn-1/cancel", ""); status != http.StatusNotFound {
+	if status, _ := do(client, http.MethodPost, srv.URL+turnsPath+"/unknown/cancel", ""); status != http.StatusNotFound {
 		t.Fatalf("cancel during outage = %d, want 404", status)
 	}
 	if calls := fg.snapshotCalls(); len(calls) != 0 {
 		t.Fatalf("local ops called gateway during outage: %v", calls)
 	}
-	if status, _ := do(client, http.MethodPost, srv.URL+turnsPath, turnBody("CODE")); status != http.StatusServiceUnavailable {
+	if status, _ := do(client, http.MethodPost, srv.URL+turnsPath, turnBodyFor("turn-outage", "CODE", fixedTestNow.Add(20*time.Minute))); status != http.StatusServiceUnavailable {
 		t.Fatalf("turn during outage = %d, want 503", status)
 	}
 
@@ -489,9 +573,10 @@ func TestHostRotationAndSidecarRestartRecoveryOverHTTP(t *testing.T) {
 	fg.mu.Unlock()
 	fg.resetCalls()
 
-	if status, body := do(client, http.MethodPost, srv.URL+turnsPath, turnBody("CODE")); status != http.StatusNotImplemented {
-		t.Fatalf("post-rotation turn = %d (%q), want 501", status, body)
+	if status, body := do(client, http.MethodPost, srv.URL+turnsPath, turnBodyFor("turn-v2", "CODE", fixedTestNow.Add(20*time.Minute))); status != http.StatusAccepted {
+		t.Fatalf("post-rotation turn = %d (%q), want 202", status, body)
 	}
+	sc.Shutdown()
 	wantV2 := []string{"GET /v1/gateway/list", "GET /v1/gateway/oauth-v2/user"}
 	if got := fg.snapshotCalls(); !slices.Equal(got, wantV2) {
 		t.Fatalf("post-rotation calls = %v, want %v", got, wantV2)
@@ -508,7 +593,7 @@ func TestHostRotationAndSidecarRestartRecoveryOverHTTP(t *testing.T) {
 	fg.mu.Unlock()
 	fg.resetCalls()
 
-	srv = startSidecar()
+	srv, sc = startSidecar()
 	defer srv.Close()
 	client = srv.Client()
 
@@ -518,13 +603,23 @@ func TestHostRotationAndSidecarRestartRecoveryOverHTTP(t *testing.T) {
 	if calls := fg.snapshotCalls(); len(calls) != 0 {
 		t.Fatalf("startup/readyz should not call gateway: %v", calls)
 	}
-	if status, body := do(client, http.MethodPost, srv.URL+turnsPath, turnBody("REVIEW")); status != http.StatusNotImplemented {
-		t.Fatalf("turn after restart = %d (%q), want 501", status, body)
+	if status, body := do(client, http.MethodPost, srv.URL+turnsPath, turnBodyFor("turn-v3", "REVIEW", fixedTestNow.Add(20*time.Minute))); status != http.StatusAccepted {
+		t.Fatalf("turn after restart = %d (%q), want 202", status, body)
 	}
+	sc.Shutdown()
 	wantV3 := []string{"GET /v1/gateway/list", "GET /v1/gateway/oauth-v3/user"}
 	if got := fg.snapshotCalls(); !slices.Equal(got, wantV3) {
 		t.Fatalf("post-restart calls = %v, want %v", got, wantV3)
 	}
 
-	assertDirEmpty(t, workspace)
+	// Confirm persisted dispatch metadata contains no credentials or gateway URLs.
+	for _, id := range []string{"turn-v1", "turn-v2", "turn-v3"} {
+		data, err := os.ReadFile(filepath.Join(workspace, ".turns", id, "dispatch.json"))
+		if err != nil {
+			t.Fatalf("missing dispatch.json for %s: %v", id, err)
+		}
+		if strings.Contains(string(data), "sprite.internal") || strings.Contains(string(data), "oauth-bot") {
+			t.Fatalf("dispatch.json leaked internal gateway details: %s", data)
+		}
+	}
 }
