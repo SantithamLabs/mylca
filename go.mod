@@ -6,6 +6,7 @@ require (
 	github.com/google/go-github/v94 v94.0.0 // Pinned for webhook integration.
 	github.com/google/uuid v1.6.0
 	github.com/superfly/sprites-go/v2 v2.0.0-beta.1 // Pinned for scheduler integration.
+	go.yaml.in/yaml/v3 v3.0.5
 	modernc.org/sqlite v1.64.0
 )
 

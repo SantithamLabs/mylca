@@ -24,11 +24,12 @@ type Gateway struct {
 var direct = &http.Transport{IdleConnTimeout: 30 * time.Second}
 
 type connection struct {
-	ID       string `json:"id"`
-	Provider string `json:"provider"`
-	Type     string `json:"connection_type"`
-	BaseURL  string `json:"gateway_base_url"`
-	Allowed  *bool  `json:"allowed"`
+	ID        string          `json:"id"`
+	Provider  string          `json:"provider"`
+	Type      string          `json:"connection_type"`
+	BaseURL   string          `json:"gateway_base_url"`
+	Allowed   *bool           `json:"allowed"`
+	Endpoints json.RawMessage `json:"endpoints"`
 }
 
 // Connections is one discovery response. Resolve all grants for a turn
@@ -128,4 +129,36 @@ func (g Gateway) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, errors.New("unexpected gateway redirect")
 	}
 	return resp, err
+}
+
+// ModelGateway retains only routing information from an allowed connection.
+type ModelGateway struct {
+	BaseURL   string
+	Endpoints json.RawMessage
+}
+
+func (g Gateway) Model(ctx context.Context, provider string) (ModelGateway, error) {
+	list, err := g.Discover(ctx)
+	if err != nil {
+		return ModelGateway{}, err
+	}
+	var match *connection
+	for i := range list.Connections {
+		c := &list.Connections[i]
+		if c.Provider != provider || c.Allowed != nil && !*c.Allowed {
+			continue
+		}
+		if match != nil || provider == "" || strings.TrimSpace(c.ID) == "" {
+			return ModelGateway{}, errors.New("invalid or ambiguous model connector")
+		}
+		match = c
+	}
+	if match == nil {
+		return ModelGateway{}, errors.New("model connector unavailable")
+	}
+	base, err := list.Resolve(match.ID, provider)
+	if err != nil {
+		return ModelGateway{}, err
+	}
+	return ModelGateway{BaseURL: base, Endpoints: match.Endpoints}, nil
 }

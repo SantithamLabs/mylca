@@ -1,0 +1,10 @@
+default_model: gemini-flash-lite
+
+models:
+  gemini-flash-lite:
+    connector_provider: gemini
+    upstream_model: gemini-3.1-flash-lite
+
+  gpt-4.1-mini:
+    connector_provider: openai
+    upstream_model: gpt-4.1-mini-2025-04-14
