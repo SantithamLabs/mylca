@@ -43,22 +43,233 @@
       </nav>
 
       <main class="content">
-        {{range $i, $sec := .Sections}}
-        <section
-          id="section-{{$sec.ID}}"
-          class="panel{{if eq $i 0}} is-active{{end}}"
-          data-section="{{$sec.ID}}"
-          {{if ne $i 0}}hidden{{end}}>
+        <section id="section-authentication" class="panel is-active" data-section="authentication">
           <div class="panel-header">
-            <p class="eyebrow">Step {{$sec.Step}} of {{len $.Sections}}</p>
-            <h2>{{$sec.Title}}</h2>
-            <p class="panel-description">{{$sec.Description}}</p>
+            <p class="eyebrow">Step 1 of 5</p>
+            <h2>Authentication</h2>
+            <p class="panel-description">Detect local flyctl credentials or enter a Fly.io API token and select the target organization.</p>
           </div>
-          <div class="panel-body" data-slot="{{$sec.ID}}">
-            <p class="slot-hint">Ready for {{$sec.Title}} workflow.</p>
+          <div class="panel-body">
+            <div id="auth-banner" class="banner" hidden></div>
+            <div class="card-grid">
+              <div class="subcard">
+                <h3>Detected Credentials</h3>
+                <p id="auth-source-text" class="muted">Checking local flyctl credentials…</p>
+                <p id="auth-email-text" class="muted"></p>
+                <button type="button" class="btn btn-secondary" id="btn-refresh-auth">Re-check flyctl auth</button>
+              </div>
+              <form id="manual-token-form" class="subcard" autocomplete="off">
+                <h3>Use Explicit Fly.io Token</h3>
+                <label class="field">
+                  <span>Fly.io API Token (write-only)</span>
+                  <input type="password" id="fly-token-input" name="token" placeholder="fm2_…" autocomplete="off" required>
+                </label>
+                <button type="submit" class="btn btn-primary">Authenticate Token</button>
+              </form>
+            </div>
+            <div class="subcard stack-top">
+              <h3>Target Fly Organization</h3>
+              <div class="inline-row">
+                <label class="field grow">
+                  <span>Organization</span>
+                  <select id="auth-org-select" name="fly_org"></select>
+                </label>
+                <button type="button" class="btn btn-secondary" id="btn-check-org">Verify Sprites 2</button>
+              </div>
+              <p id="org-availability-text" class="muted"></p>
+            </div>
+            <div class="actions-bar">
+              <button type="button" class="btn btn-primary" data-next-section="configuration">Continue to Configuration</button>
+            </div>
           </div>
         </section>
-        {{end}}
+
+        <section id="section-configuration" class="panel" data-section="configuration" hidden>
+          <div class="panel-header">
+            <p class="eyebrow">Step 2 of 5</p>
+            <h2>Configuration</h2>
+            <p class="panel-description">Configure GitHub organization identity, bot credentials, model catalog and timing/budget overrides.</p>
+          </div>
+          <div class="panel-body">
+            <div id="config-banner" class="banner" hidden></div>
+            <form id="install-config-form" autocomplete="off">
+              <fieldset class="form-group">
+                <legend>Fly.io Target</legend>
+                <div class="field-grid">
+                  <label class="field">
+                    <span>Fly Organization Slug</span>
+                    <input type="text" name="fly_org" id="cfg-fly-org" required>
+                    <span class="field-error" data-error-for="fly_org"></span>
+                  </label>
+                  <label class="field">
+                    <span>Orchestrator Sprite Name</span>
+                    <input type="text" name="orchestrator_sprite_name" id="cfg-orch-name" value="orchestrator" required>
+                    <span class="field-error" data-error-for="orchestrator_sprite_name"></span>
+                  </label>
+                  <label class="field">
+                    <span>Worker Template Name</span>
+                    <input type="text" name="worker_template_name" id="cfg-tmpl-name" value="worker-template" required>
+                    <span class="field-error" data-error-for="worker_template_name"></span>
+                  </label>
+                  <label class="field">
+                    <span>Prompts Directory</span>
+                    <input type="text" name="prompts_dir" id="cfg-prompts-dir" value="deploy/prompts">
+                  </label>
+                </div>
+              </fieldset>
+
+              <fieldset class="form-group">
+                <legend>GitHub Identity &amp; Credentials</legend>
+                <div class="field-grid">
+                  <label class="field">
+                    <span>GitHub Organization Numeric ID (GITHUB_ORG_ID)</span>
+                    <input type="text" name="github_org_id" id="cfg-gh-org-id" placeholder="12345678" required>
+                    <span class="field-error" data-error-for="github_org_id"></span>
+                  </label>
+                  <label class="field">
+                    <span>GitHub Organization Login ({ORG})</span>
+                    <input type="text" name="github_org_login" id="cfg-gh-org-login" placeholder="acme" required>
+                    <span class="field-error" data-error-for="github_org_login"></span>
+                  </label>
+                  <label class="field">
+                    <span>Bot Username without @ (GITHUB_BOT_LOGIN)</span>
+                    <input type="text" name="github_bot_login" id="cfg-gh-bot-login" placeholder="mylca-bot" required>
+                    <span class="field-error" data-error-for="github_bot_login"></span>
+                  </label>
+                  <label class="field">
+                    <span>GitHub OAuth Connector ID (optional)</span>
+                    <input type="text" name="github_api_connector_id" id="cfg-gh-api-conn-id" placeholder="auto-detect or conn_…">
+                    <span class="field-error" data-error-for="github_api_connector_id"></span>
+                  </label>
+                  <label class="field">
+                    <span>Webhook Secret (write-only)</span>
+                    <div class="inline-row">
+                      <input type="password" name="github_webhook_secret" id="cfg-gh-webhook-secret" autocomplete="off" required>
+                      <button type="button" class="btn btn-secondary" id="btn-gen-secret">Generate</button>
+                    </div>
+                    <span class="field-error" data-error-for="github_webhook_secret"></span>
+                  </label>
+                  <label class="field">
+                    <span>Bot Classic PAT — repo, workflow (write-only)</span>
+                    <input type="password" name="github_pat" id="cfg-gh-pat" placeholder="ghp_…" autocomplete="off" required>
+                    <span class="field-error" data-error-for="github_pat"></span>
+                  </label>
+                </div>
+              </fieldset>
+
+              <fieldset class="form-group">
+                <legend>Model Catalog (deploy/models.yaml)</legend>
+                <div class="field-grid">
+                  <label class="field">
+                    <span>Default Model Alias (DEFAULT_MODEL)</span>
+                    <input type="text" name="default_model" id="cfg-default-model" value="gemini-flash-lite" required>
+                    <span class="field-error" data-error-for="default_model"></span>
+                  </label>
+                </div>
+                <div id="models-list" class="models-list"></div>
+                <span class="field-error" data-error-for="models"></span>
+                <button type="button" class="btn btn-secondary" id="btn-add-model">Add Model Alias</button>
+                <div id="provider-keys-list" class="field-grid stack-top"></div>
+              </fieldset>
+
+              <fieldset class="form-group">
+                <legend>Timing &amp; Budget Overrides (§2 Defaults)</legend>
+                <div class="field-grid">
+                  <label class="field">
+                    <span>IDLE_TIMEOUT_MS</span>
+                    <input type="text" name="idle_timeout_ms" value="30000">
+                    <span class="field-error" data-error-for="idle_timeout_ms"></span>
+                  </label>
+                  <label class="field">
+                    <span>LEASE_TTL</span>
+                    <input type="text" name="lease_ttl" value="10m">
+                    <span class="field-error" data-error-for="lease_ttl"></span>
+                  </label>
+                  <label class="field">
+                    <span>LEASE_RENEW_EVERY</span>
+                    <input type="text" name="lease_renew_every" value="3m">
+                    <span class="field-error" data-error-for="lease_renew_every"></span>
+                  </label>
+                  <label class="field">
+                    <span>MAX_CONCURRENT_WORKERS</span>
+                    <input type="text" name="max_concurrent_workers" value="2">
+                    <span class="field-error" data-error-for="max_concurrent_workers"></span>
+                  </label>
+                  <label class="field">
+                    <span>FLY_MONTHLY_BUDGET_CENTS</span>
+                    <input type="text" name="fly_monthly_budget_cents" value="1800">
+                    <span class="field-error" data-error-for="fly_monthly_budget_cents"></span>
+                  </label>
+                  <label class="field">
+                    <span>TURN_TIMEOUT</span>
+                    <input type="text" name="turn_timeout" value="20m">
+                    <span class="field-error" data-error-for="turn_timeout"></span>
+                  </label>
+                  <label class="field">
+                    <span>REVIEW_COALESCE_WINDOW</span>
+                    <input type="text" name="review_coalesce_window" value="5s">
+                    <span class="field-error" data-error-for="review_coalesce_window"></span>
+                  </label>
+                  <label class="field">
+                    <span>MAX_CI_FIX_ATTEMPTS</span>
+                    <input type="text" name="max_ci_fix_attempts" value="3">
+                    <span class="field-error" data-error-for="max_ci_fix_attempts"></span>
+                  </label>
+                  <label class="field">
+                    <span>INACTIVE_WORKER_TTL</span>
+                    <input type="text" name="inactive_worker_ttl" value="720h">
+                    <span class="field-error" data-error-for="inactive_worker_ttl"></span>
+                  </label>
+                </div>
+              </fieldset>
+
+              <div class="actions-bar">
+                <button type="button" class="btn btn-secondary" id="btn-validate-config">Validate Configuration</button>
+                <button type="submit" class="btn btn-primary" id="btn-run-preflight">Run Preflight Check</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <section id="section-preflight" class="panel" data-section="preflight" hidden>
+          <div class="panel-header">
+            <p class="eyebrow">Step 3 of 5</p>
+            <h2>Preflight Review</h2>
+            <p class="panel-description">Inspect existing Fly.io Sprites, Connectors and grants before making any changes.</p>
+          </div>
+          <div class="panel-body">
+            <div id="preflight-banner" class="banner" hidden></div>
+            <div id="preflight-items" class="preflight-list">
+              <p class="slot-hint">Complete Configuration and run Preflight Check to inspect planned Fly.io changes.</p>
+            </div>
+            <div class="actions-bar">
+              <button type="button" class="btn btn-secondary" data-next-section="configuration">Back to Configuration</button>
+              <button type="button" class="btn btn-primary" id="btn-start-install" disabled>Start Installation</button>
+            </div>
+          </div>
+        </section>
+
+        <section id="section-progress" class="panel" data-section="progress" hidden>
+          <div class="panel-header">
+            <p class="eyebrow">Step 4 of 5</p>
+            <h2>Installation Progress</h2>
+            <p class="panel-description">Follow each provisioning step, inspect redacted live logs and retry failed steps.</p>
+          </div>
+          <div class="panel-body" data-slot="progress">
+            <p class="slot-hint">Start installation from Preflight Review to stream live progress.</p>
+          </div>
+        </section>
+
+        <section id="section-verification" class="panel" data-section="verification" hidden>
+          <div class="panel-header">
+            <p class="eyebrow">Step 5 of 5</p>
+            <h2>Verification Summary</h2>
+            <p class="panel-description">Review smoke-test results, webhook endpoint details and repository onboarding steps.</p>
+          </div>
+          <div class="panel-body" data-slot="verification">
+            <p class="slot-hint">Verification results and handoff details will appear once installation completes.</p>
+          </div>
+        </section>
       </main>
     </div>
   </div>

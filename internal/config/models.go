@@ -33,6 +33,11 @@ func LoadCatalog(path string) (Catalog, error) {
 	return readCatalog(f)
 }
 
+// ParseCatalog parses and validates a models.yaml document from r.
+func ParseCatalog(r io.Reader) (Catalog, error) {
+	return readCatalog(r)
+}
+
 func readCatalog(r io.Reader) (Catalog, error) {
 	d := yaml.NewDecoder(r)
 	d.KnownFields(true)

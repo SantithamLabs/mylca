@@ -141,6 +141,14 @@ func Load() (Config, error) {
 	return load(os.LookupEnv)
 }
 
+// LoadFromMap validates a configuration supplied as an environment map.
+func LoadFromMap(env map[string]string) (Config, error) {
+	return load(func(key string) (string, bool) {
+		v, ok := env[key]
+		return v, ok
+	})
+}
+
 func load(lookupEnv func(string) (string, bool)) (Config, error) {
 	secret, _ := lookupEnv("GITHUB_WEBHOOK_SECRET")
 	if strings.TrimSpace(secret) == "" {

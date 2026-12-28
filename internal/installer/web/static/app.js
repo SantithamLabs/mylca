@@ -5,48 +5,371 @@
   const csrfToken = csrfMeta ? csrfMeta.getAttribute("content") || "" : "";
 
   function activateSection(id) {
-    const buttons = document.querySelectorAll("[data-section-target]");
-    const panels = document.querySelectorAll("[data-section]");
-    buttons.forEach((btn) => {
+    document.querySelectorAll("[data-section-target]").forEach((btn) => {
       const active = btn.getAttribute("data-section-target") === id;
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-current", active ? "step" : "false");
     });
-    panels.forEach((panel) => {
+    document.querySelectorAll("[data-section]").forEach((panel) => {
       const active = panel.getAttribute("data-section") === id;
       panel.classList.toggle("is-active", active);
       panel.hidden = !active;
     });
   }
 
+  async function fetchJSON(url, options = {}) {
+    const headers = new Headers(options.headers || {});
+    const method = (options.method || "GET").toUpperCase();
+    if (method !== "GET" && method !== "HEAD") {
+      headers.set("X-CSRF-Token", csrfToken);
+      if (options.body && !headers.has("Content-Type")) {
+        headers.set("Content-Type", "application/json");
+      }
+    }
+    const res = await fetch(url, { ...options, headers });
+    const text = await res.text();
+    let data = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = { error: text };
+      }
+    }
+    if (!res.ok) {
+      const err = new Error((data && data.error) || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  function showBanner(id, message, kind) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (!message) {
+      el.hidden = true;
+      el.textContent = "";
+      el.className = "banner";
+      return;
+    }
+    el.hidden = false;
+    el.textContent = message;
+    el.className = `banner ${kind === "error" ? "is-error" : "is-success"}`;
+  }
+
+  // Navigation
   document.querySelectorAll("[data-section-target]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.getAttribute("data-section-target");
-      if (target) {
-        activateSection(target);
-      }
+      if (target) activateSection(target);
+    });
+  });
+  document.querySelectorAll("[data-next-section]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-next-section");
+      if (target) activateSection(target);
     });
   });
 
-  // Expose minimal local API helper with automatic CSRF token injection.
+  // Authentication workflow
+  function renderAuthStatus(status) {
+    const srcEl = document.getElementById("auth-source-text");
+    const emailEl = document.getElementById("auth-email-text");
+    const select = document.getElementById("auth-org-select");
+    const cfgOrg = document.getElementById("cfg-fly-org");
+
+    if (status.authenticated) {
+      showBanner("auth-banner", "", "");
+      srcEl.textContent = `Source: ${status.source}${status.detail ? " (" + status.detail + ")" : ""}`;
+      emailEl.textContent = status.email ? `Signed in as ${status.email}` : "Authenticated";
+    } else {
+      srcEl.textContent = `Not authenticated (source: ${status.source || "none"})`;
+      emailEl.textContent = status.detail || "";
+      if (status.error) {
+        showBanner("auth-banner", status.error, "error");
+      }
+    }
+
+    select.innerHTML = "";
+    (status.organizations || []).forEach((org) => {
+      const opt = document.createElement("option");
+      opt.value = org.slug;
+      opt.textContent = org.name ? `${org.name} (${org.slug})` : org.slug;
+      if (org.slug === status.selected_org) opt.selected = true;
+      select.appendChild(opt);
+    });
+    if (select.value && cfgOrg && !cfgOrg.value) {
+      cfgOrg.value = select.value;
+    }
+  }
+
+  async function loadAuthStatus() {
+    try {
+      const status = await fetchJSON("/api/auth/status");
+      renderAuthStatus(status);
+    } catch (err) {
+      showBanner("auth-banner", err.message, "error");
+    }
+  }
+
+  const manualTokenForm = document.getElementById("manual-token-form");
+  if (manualTokenForm) {
+    manualTokenForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("fly-token-input");
+      try {
+        const status = await fetchJSON("/api/auth/token", {
+          method: "POST",
+          body: JSON.stringify({ token: input.value }),
+        });
+        input.value = "";
+        renderAuthStatus(status);
+        showBanner("auth-banner", "Authenticated with Fly.io.", "success");
+      } catch (err) {
+        showBanner("auth-banner", err.message, "error");
+      }
+    });
+  }
+
+  const btnRefreshAuth = document.getElementById("btn-refresh-auth");
+  if (btnRefreshAuth) btnRefreshAuth.addEventListener("click", loadAuthStatus);
+
+  const authOrgSelect = document.getElementById("auth-org-select");
+  if (authOrgSelect) {
+    authOrgSelect.addEventListener("change", () => {
+      const cfgOrg = document.getElementById("cfg-fly-org");
+      if (cfgOrg) cfgOrg.value = authOrgSelect.value;
+    });
+  }
+
+  const btnCheckOrg = document.getElementById("btn-check-org");
+  if (btnCheckOrg) {
+    btnCheckOrg.addEventListener("click", async () => {
+      const org = authOrgSelect ? authOrgSelect.value : "";
+      const out = document.getElementById("org-availability-text");
+      if (!org) return;
+      try {
+        const res = await fetchJSON("/api/auth/check-org", {
+          method: "POST",
+          body: JSON.stringify({ organization: org }),
+        });
+        out.textContent = res.message || `Sprites 2 available for ${org}`;
+      } catch (err) {
+        out.textContent = `Check failed: ${err.message}`;
+      }
+    });
+  }
+
+  // Model catalog dynamic rows
+  const modelsList = document.getElementById("models-list");
+  const providerKeysList = document.getElementById("provider-keys-list");
+
+  function syncProviderKeys() {
+    if (!modelsList || !providerKeysList) return;
+    const providers = new Set();
+    modelsList.querySelectorAll('input[data-model-field="connector_provider"]').forEach((el) => {
+      const v = el.value.trim();
+      if (v) providers.add(v);
+    });
+    const existing = {};
+    providerKeysList.querySelectorAll("input[data-provider-key]").forEach((el) => {
+      existing[el.getAttribute("data-provider-key")] = el.value;
+    });
+    providerKeysList.innerHTML = "";
+    Array.from(providers).sort().forEach((provider) => {
+      const label = document.createElement("label");
+      label.className = "field";
+      const span = document.createElement("span");
+      span.textContent = `${provider} API Key (write-only)`;
+      const input = document.createElement("input");
+      input.type = "password";
+      input.autocomplete = "off";
+      input.setAttribute("data-provider-key", provider);
+      input.value = existing[provider] || "";
+      const errSpan = document.createElement("span");
+      errSpan.className = "field-error";
+      errSpan.setAttribute("data-error-for", `provider_api_keys.${provider}`);
+      label.append(span, input, errSpan);
+      providerKeysList.appendChild(label);
+    });
+  }
+
+  function addModelRow(entry = { alias: "", connector_provider: "", upstream_model: "" }) {
+    if (!modelsList) return;
+    const row = document.createElement("div");
+    row.className = "model-row";
+
+    const fields = [
+      ["alias", "Alias", entry.alias || ""],
+      ["connector_provider", "Provider", entry.connector_provider || ""],
+      ["upstream_model", "Upstream Model", entry.upstream_model || ""],
+    ];
+    fields.forEach(([key, title, val]) => {
+      const lbl = document.createElement("label");
+      lbl.className = "field";
+      const sp = document.createElement("span");
+      sp.textContent = title;
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.value = val;
+      inp.setAttribute("data-model-field", key);
+      if (key === "connector_provider") {
+        inp.addEventListener("input", syncProviderKeys);
+      }
+      lbl.append(sp, inp);
+      row.appendChild(lbl);
+    });
+
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "btn btn-secondary";
+    rm.textContent = "Remove";
+    rm.addEventListener("click", () => {
+      row.remove();
+      syncProviderKeys();
+    });
+    row.appendChild(rm);
+    modelsList.appendChild(row);
+    syncProviderKeys();
+  }
+
+  const btnAddModel = document.getElementById("btn-add-model");
+  if (btnAddModel) btnAddModel.addEventListener("click", () => addModelRow());
+
+  const btnGenSecret = document.getElementById("btn-gen-secret");
+  if (btnGenSecret) {
+    btnGenSecret.addEventListener("click", async () => {
+      try {
+        const res = await fetchJSON("/api/config/webhook-secret", { method: "POST" });
+        const input = document.getElementById("cfg-gh-webhook-secret");
+        if (input && res.secret) input.value = res.secret;
+      } catch (err) {
+        showBanner("config-banner", err.message, "error");
+      }
+    });
+  }
+
+  function collectConfig() {
+    const form = document.getElementById("install-config-form");
+    const fd = new FormData(form);
+    const cfg = {};
+    for (const [k, v] of fd.entries()) {
+      cfg[k] = String(v);
+    }
+    cfg.models = [];
+    if (modelsList) {
+      modelsList.querySelectorAll(".model-row").forEach((row) => {
+        cfg.models.push({
+          alias: row.querySelector('[data-model-field="alias"]').value.trim(),
+          connector_provider: row.querySelector('[data-model-field="connector_provider"]').value.trim(),
+          upstream_model: row.querySelector('[data-model-field="upstream_model"]').value.trim(),
+        });
+      });
+    }
+    cfg.provider_api_keys = {};
+    if (providerKeysList) {
+      providerKeysList.querySelectorAll("input[data-provider-key]").forEach((el) => {
+        cfg.provider_api_keys[el.getAttribute("data-provider-key")] = el.value;
+      });
+    }
+    return cfg;
+  }
+
+  function renderFieldErrors(fieldErrors) {
+    document.querySelectorAll("[data-error-for]").forEach((el) => {
+      const key = el.getAttribute("data-error-for");
+      el.textContent = (fieldErrors && fieldErrors[key]) || "";
+    });
+  }
+
+  function renderPreflight(plan) {
+    const list = document.getElementById("preflight-items");
+    const startBtn = document.getElementById("btn-start-install");
+    list.innerHTML = "";
+    (plan.items || []).forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "preflight-item";
+      const left = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = `${item.kind}: ${item.name}`;
+      const detail = document.createElement("div");
+      detail.className = "muted";
+      detail.textContent = item.detail;
+      left.append(title, detail);
+
+      const badge = document.createElement("span");
+      badge.className = `badge badge-${item.action}`;
+      badge.textContent = item.action;
+      row.append(left, badge);
+      list.appendChild(row);
+    });
+    if (plan.has_conflicts) {
+      showBanner("preflight-banner", "Resolve highlighted conflicts before starting installation.", "error");
+      if (startBtn) startBtn.disabled = true;
+    } else {
+      showBanner("preflight-banner", `Preflight passed for organization ${plan.organization}.`, "success");
+      if (startBtn) startBtn.disabled = false;
+    }
+  }
+
+  const btnValidate = document.getElementById("btn-validate-config");
+  if (btnValidate) {
+    btnValidate.addEventListener("click", async () => {
+      renderFieldErrors({});
+      try {
+        await fetchJSON("/api/config/validate", {
+          method: "POST",
+          body: JSON.stringify(collectConfig()),
+        });
+        showBanner("config-banner", "Configuration is valid.", "success");
+      } catch (err) {
+        if (err.data && err.data.field_errors) {
+          renderFieldErrors(err.data.field_errors);
+          showBanner("config-banner", "Fix the highlighted configuration errors.", "error");
+        } else {
+          showBanner("config-banner", err.message, "error");
+        }
+      }
+    });
+  }
+
+  const configForm = document.getElementById("install-config-form");
+  if (configForm) {
+    configForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      renderFieldErrors({});
+      try {
+        const res = await fetchJSON("/api/preflight", {
+          method: "POST",
+          body: JSON.stringify(collectConfig()),
+        });
+        renderPreflight(res.plan);
+        activateSection("preflight");
+      } catch (err) {
+        if (err.data && err.data.field_errors) {
+          renderFieldErrors(err.data.field_errors);
+          showBanner("config-banner", "Fix the highlighted configuration errors.", "error");
+        } else {
+          showBanner("config-banner", err.message, "error");
+        }
+      }
+    });
+  }
+
+  // Bootstrap defaults on load
+  fetchJSON("/api/config/defaults")
+    .then((def) => {
+      (def.models || []).forEach((m) => addModelRow(m));
+    })
+    .catch(() => {});
+  loadAuthStatus();
+
   window.mylcaInstaller = {
     activateSection,
     csrfToken: () => csrfToken,
-    fetchJSON: async (url, options = {}) => {
-      const headers = new Headers(options.headers || {});
-      const method = (options.method || "GET").toUpperCase();
-      if (method !== "GET" && method !== "HEAD") {
-        headers.set("X-CSRF-Token", csrfToken);
-      }
-      const res = await fetch(url, { ...options, headers });
-      if (!res.ok) {
-        const text = await res.text();
-        throw new Error(text || `HTTP ${res.status}`);
-      }
-      if (res.status === 204) {
-        return null;
-      }
-      return res.json();
-    },
+    fetchJSON,
+    collectConfig,
   };
 })();
