@@ -62,6 +62,7 @@ type Event struct {
 	PRAuthor          *User        `json:"pr_author,omitempty"`
 	ReviewID          int64        `json:"review_id,omitempty"`
 	ReviewState       string       `json:"review_state,omitempty"`
+	ReviewCommentIDs  []int64      `json:"review_comment_ids,omitempty"` // Unique inline feedback merged into a coding turn.
 	Comment           *Comment     `json:"comment,omitempty"`
 	WorkflowRun       *WorkflowRun `json:"workflow_run,omitempty"`
 }

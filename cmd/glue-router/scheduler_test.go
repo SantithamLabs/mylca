@@ -177,18 +177,18 @@ func TestWebhookPRComments(t *testing.T) {
 	}
 	checkCount(2, "SELECT count(*) FROM tasks")
 	checkCount(2, "SELECT count(*) FROM tasks WHERE model_alias='chosen' AND state='DORMANT' AND generation=2 AND sprite_name IS NULL")
-	checkCount(10, "SELECT count(*) FROM inbox WHERE processed_at IS NOT NULL")
-	checkCount(1, "SELECT count(*) FROM inbox WHERE processed_at IS NULL AND delivery_id='feedback'")
-	checkCount(4, "SELECT count(*) FROM turns")
+	checkCount(11, "SELECT count(*) FROM inbox WHERE processed_at IS NOT NULL")
+	checkCount(5, "SELECT count(*) FROM turns")
 	for _, want := range []struct {
-		key, mode     string
-		pr            int
-		comment, root int64
+		key, delivery, mode string
+		pr                  int
+		comment, root       int64
 	}{
-		{"code", "CODE", 7, 20, 0},
-		{"reply", "REPLY", 8, 21, 0},
-		{"first", "REPLY", 8, 22, 10},
-		{"second", "REPLY", 8, 23, 10},
+		{"code", "code", "CODE", 7, 20, 0},
+		{"reply", "reply", "REPLY", 8, 21, 0},
+		{"first", "first", "REPLY", 8, 22, 10},
+		{"second", "second", "REPLY", 8, 23, 10},
+		{"comment:30", "feedback", "CODE", 7, 30, 11},
 	} {
 		var payload []byte
 		err := db.QueryRow(`SELECT payload_json FROM turns JOIN tasks ON tasks.id=turns.task_id
@@ -202,7 +202,7 @@ func TestWebhookPRComments(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := event.Comment
-		if event.DeliveryID != want.key || event.PRNumber != want.pr || c == nil || c.ID != want.comment || c.ThreadRootID != want.root {
+		if event.DeliveryID != want.delivery || event.PRNumber != want.pr || c == nil || c.ID != want.comment || c.ThreadRootID != want.root {
 			t.Fatalf("%s: unexpected comment target %s", want.key, payload)
 		}
 		if want.key == "code" && (event.ForkRepoID != 456 || c.RequestedModel != "requested" ||

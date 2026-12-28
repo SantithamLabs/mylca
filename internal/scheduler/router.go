@@ -20,6 +20,7 @@ const (
 	ignore
 	retryDelivery
 	enqueue
+	queueFeedback
 )
 
 type decision struct {
@@ -31,6 +32,7 @@ type decision struct {
 	baseRef      string
 	routingJSON  string
 	retryAt      time.Time
+	readyAfter   time.Time
 	request      *forkRequest
 }
 
@@ -54,10 +56,16 @@ func (r router) prepare(ctx context.Context, d store.Delivery, task store.Task) 
 			strings.EqualFold(event.PRAuthor.Login, r.cfg.GitHubBotLogin) || task.IsBotAuthoredPR {
 			return decision{action: ignore}, nil
 		}
+	case "pull_request_review":
+		if event.Action != "submitted" || task.ID == "" || !task.IsBotAuthoredPR || event.ReviewID <= 0 ||
+			(event.ReviewState != "changes_requested" && event.ReviewState != "commented") {
+			return decision{action: ignore}, nil
+		}
+		return r.feedback(d, task), nil
 	case "issue_comment", "pull_request_review_comment":
-		return routeComment(event, task), nil
+		return r.routeComment(d, task), nil
 	default:
-		// Preserve submitted reviews and CI completions for E02-05 and E08.
+		// Preserve CI completions for E08.
 		return decision{action: deferDelivery}, nil
 	}
 
@@ -103,14 +111,22 @@ func (r router) prepare(ctx context.Context, d store.Delivery, task store.Task) 
 	return r.assignment(ctx, api, up, d, task, plan, progress)
 }
 
-func routeComment(event github.Event, task store.Task) decision {
-	if event.Action != "created" || event.PRNumber <= 0 || task.ID == "" || event.Comment == nil {
+func (r router) feedback(d store.Delivery, task store.Task) decision {
+	plan := decision{action: queueFeedback, forkRepoID: task.ForkRepoID}
+	if d.Event.ReviewID > 0 {
+		plan.readyAfter = d.ReceivedAt.Add(r.cfg.ReviewCoalesceWindow)
+	}
+	return plan
+}
+
+func (r router) routeComment(d store.Delivery, task store.Task) decision {
+	event := d.Event
+	if event.Action != "created" || event.PRNumber <= 0 || task.ID == "" || event.Comment == nil || event.Comment.ID <= 0 {
 		return decision{action: ignore}
 	}
 	inline := event.EventType == "pull_request_review_comment"
 	if inline && task.IsBotAuthoredPR {
-		// E02-05 groups bot PR feedback by review, even without a mention.
-		return decision{action: deferDelivery}
+		return r.feedback(d, task)
 	}
 	if !event.Comment.MentionsBot || (inline && event.Comment.ThreadRootID <= 0) {
 		return decision{action: ignore}

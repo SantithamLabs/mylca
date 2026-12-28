@@ -167,7 +167,7 @@ func TestNormalizeWebhookFilters(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			event, decision := normalizeFixture(test.eventType, test.body)
-			if decision != Ignored || event != (Event{}) {
+			if decision != Ignored || !reflect.DeepEqual(event, Event{}) {
 				t.Fatalf("decision = %v, event = %+v, want Ignored and no event", decision, event)
 			}
 		})
@@ -204,7 +204,7 @@ func TestNormalizeWebhookSignatures(t *testing.T) {
 				headers.Add("X-Hub-Signature-256", sig)
 			}
 			event, decision := testFilter(test.secret, testBotLogin).Normalize(headers, []byte(test.body))
-			if decision != InvalidSignature || event != (Event{}) {
+			if decision != InvalidSignature || !reflect.DeepEqual(event, Event{}) {
 				t.Fatalf("decision = %v, event = %+v, want InvalidSignature and no event", decision, event)
 			}
 		})
@@ -231,7 +231,7 @@ func TestNormalizeWebhookMalformedPayloads(t *testing.T) {
 			headers := signedHeaders(test.eventType, test.body)
 			headers.Del(test.missingHeader)
 			event, decision := testFilter(testSecret, testBotLogin).Normalize(headers, []byte(test.body))
-			if decision != InvalidPayload || event != (Event{}) {
+			if decision != InvalidPayload || !reflect.DeepEqual(event, Event{}) {
 				t.Fatalf("decision = %v, event = %+v, want InvalidPayload and no event", decision, event)
 			}
 		})

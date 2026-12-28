@@ -20,6 +20,9 @@ type Scheduler struct {
 }
 
 func New(state *store.Store, cfg config.Config) *Scheduler {
+	if cfg.ReviewCoalesceWindow == 0 {
+		cfg.ReviewCoalesceWindow = config.DefaultReviewCoalesceWindow
+	}
 	return &Scheduler{
 		state:   state,
 		prepare: router{state: state, cfg: cfg}.prepare,
@@ -134,7 +137,7 @@ func (s *Scheduler) route(ctx context.Context, d store.Delivery, delay time.Dura
 		if err := tx.ClaimDelivery(ctx, d, task, now, retryAt, plan.routingJSON); err != nil {
 			return err
 		}
-		if plan.action != enqueue {
+		if plan.action != enqueue && plan.action != queueFeedback {
 			return nil
 		}
 		if plan.repoFullName != "" {
@@ -153,6 +156,9 @@ func (s *Scheduler) route(ctx context.Context, d store.Delivery, delay time.Dura
 		}
 		if err != nil {
 			return err
+		}
+		if plan.action == queueFeedback {
+			return tx.QueueFeedback(ctx, task.ID, d.Event, now, plan.readyAfter)
 		}
 		_, _, err = tx.QueueTurn(ctx, task.ID, store.TurnRequest{Event: d.Event, Mode: plan.mode}, now)
 		return err

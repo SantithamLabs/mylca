@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/dkh/mylca/internal/github"
@@ -17,6 +18,57 @@ type TurnRequest struct {
 	Mode       string
 	DedupKey   string    // Defaults to the delivery ID.
 	ReadyAfter time.Time // Defaults to the queue time.
+}
+
+// QueueFeedback groups a bot PR review and its inline comments. The first
+// delivery owns the trigger, queue position and readiness time for the group.
+func (tx *Tx) QueueFeedback(ctx context.Context, taskID string, event github.Event, queuedAt, readyAfter time.Time) error {
+	if event.ReviewID == 0 {
+		if event.Comment == nil || event.Comment.ID <= 0 {
+			return errors.New("feedback requires a review or comment ID")
+		}
+		_, _, err := tx.QueueTurn(ctx, taskID, TurnRequest{Event: event, Mode: "CODE",
+			DedupKey: fmt.Sprintf("comment:%d", event.Comment.ID)}, queuedAt)
+		return err
+	}
+
+	if event.Comment != nil {
+		event.ReviewCommentIDs = []int64{event.Comment.ID}
+	}
+	id, inserted, err := tx.QueueTurn(ctx, taskID, TurnRequest{Event: event, Mode: "CODE",
+		DedupKey: fmt.Sprintf("review:%d", event.ReviewID), ReadyAfter: readyAfter}, queuedAt)
+	if err != nil || inserted {
+		return err
+	}
+
+	// QueueTurn already holds the write lock. A late delivery consumes its
+	// inbox row without changing feedback that a Worker may have seen.
+	const mergeable = `id = ? AND status = 'QUEUED' AND dispatched_at IS NULL`
+	var payload []byte
+	err = tx.sql.QueryRowContext(ctx, "SELECT payload_json FROM turns WHERE "+mergeable, id).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read queued feedback: %w", err)
+	}
+	var first github.Event
+	if err := json.Unmarshal(payload, &first); err != nil {
+		return fmt.Errorf("decode queued feedback: %w", err)
+	}
+	if event.Comment != nil && !slices.Contains(first.ReviewCommentIDs, event.Comment.ID) {
+		first.ReviewCommentIDs = append(first.ReviewCommentIDs, event.Comment.ID)
+	} else if event.ReviewState != "" && first.ReviewState == "" {
+		first.ReviewState = event.ReviewState
+	} else {
+		return nil
+	}
+	payload, err = json.Marshal(first)
+	if err != nil {
+		return fmt.Errorf("encode merged feedback: %w", err)
+	}
+	_, err = tx.sql.ExecContext(ctx, "UPDATE turns SET payload_json = ? WHERE "+mergeable, string(payload), id)
+	return err
 }
 
 // QueueTurn returns the stable turn ID and whether this call inserted it.

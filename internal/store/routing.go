@@ -15,6 +15,7 @@ import (
 type Delivery struct {
 	Sequence    int64
 	Event       github.Event
+	ReceivedAt  time.Time
 	RetryAfter  time.Time
 	RoutingJSON string
 }
@@ -24,16 +25,20 @@ type Delivery struct {
 // arrived earlier. A new pass starts at zero to revisit deferred deliveries.
 func (s *Store) NextPending(ctx context.Context, after int64) (Delivery, error) {
 	var d Delivery
-	var id, payload, retry string
-	err := s.db.QueryRowContext(ctx, `SELECT rowid, delivery_id, payload_json,
+	var id, payload, received, retry string
+	err := s.db.QueryRowContext(ctx, `SELECT rowid, delivery_id, payload_json, received_at,
 		COALESCE(retry_after, ''), COALESCE(routing_json, '') FROM inbox
 		WHERE processed_at IS NULL AND rowid > ? ORDER BY rowid LIMIT 1`, after).
-		Scan(&d.Sequence, &id, &payload, &retry, &d.RoutingJSON)
+		Scan(&d.Sequence, &id, &payload, &received, &retry, &d.RoutingJSON)
 	if err != nil {
 		return Delivery{}, err
 	}
 	if err := json.Unmarshal([]byte(payload), &d.Event); err != nil || d.Event.DeliveryID != id {
 		return d, fmt.Errorf("invalid inbox payload for %q", id)
+	}
+	d.ReceivedAt, err = time.Parse(time.RFC3339Nano, received)
+	if err != nil {
+		return d, fmt.Errorf("invalid receipt time for %q", id)
 	}
 	if retry != "" {
 		d.RetryAfter, err = time.Parse(time.RFC3339Nano, retry)

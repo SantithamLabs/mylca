@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+const DefaultReviewCoalesceWindow = 5 * time.Second
+
 type Config struct {
 	GitHubWebhookSecret  string
 	GitHubOrgID          int64
@@ -72,7 +74,7 @@ func load(lookupEnv func(string) (string, bool)) (Config, error) {
 		MaxConcurrentWorkers:  2,
 		FlyMonthlyBudgetCents: 1_800,
 		TurnTimeout:           20 * time.Minute,
-		ReviewCoalesceWindow:  5 * time.Second,
+		ReviewCoalesceWindow:  DefaultReviewCoalesceWindow,
 		MaxCIFixAttempts:      3,
 		InactiveWorkerTTL:     30 * 24 * time.Hour,
 	}

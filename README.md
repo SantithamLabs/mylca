@@ -41,7 +41,9 @@ An explicit review request for the bot on a human PR queues `REVIEW` using only 
 
 Inspect `inbox.routing_json` for the destination, request phase and reason for a delay or rejection. The scheduler stores `retry_after` and backs off from one to eight seconds within a 15-second window per wake. A later wake or sweep resumes due checks. After correcting a policy denial or name collision, send a fresh assignment.
 
-On a tracked PR, mention the bot in the conversation to queue `CODE` on a bot PR or `REPLY` on a human PR. Include `/model <alias>` to forward a model request for Worker authorization. On human PRs, inline mentions queue `REPLY` only in an existing review thread. Comments never create tasks or authorize formal reviews. Bot PR inline feedback, submitted reviews and workflow completions remain pending for their handlers.
+On a tracked PR, mention the bot in the conversation to queue `CODE` on a bot PR or `REPLY` on a human PR. Include `/model <alias>` to forward a model request for Worker authorization. On human PRs, inline mentions queue `REPLY` only in an existing review thread. Comments never create tasks or authorize formal reviews.
+
+On bot PRs, a commented or changes-requested review and its inline comments share one `CODE` turn without requiring a mention. The first delivery starts `REVIEW_COALESCE_WINDOW` (5 seconds by default). Later feedback can add comment IDs while the turn is queued, without delaying it. An approval alone queues nothing. Inline comments without a review ID each queue an immediate turn. Workflow completions remain pending for CI reconciliation.
 
 ## Verify webhook recovery and latency
 
