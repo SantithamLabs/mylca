@@ -53,6 +53,8 @@ type Options struct {
 	FlyGraphQLURL string
 	// SpritesBaseURL overrides the Sprites control-plane base URL (for tests).
 	SpritesBaseURL string
+	// GitHubAPIBaseURL overrides the GitHub REST API base URL for PAT checks (for tests).
+	GitHubAPIBaseURL string
 	// HTTPClient overrides the outbound HTTP client used for Fly/Sprites API calls.
 	HTTPClient *http.Client
 	// StepSpecs optionally overrides the provisioning step graph (for tests).
@@ -244,7 +246,9 @@ func NewServer(opts Options) (*Server, error) {
 	lifecycle := &Lifecycle{}
 	stepFactory := opts.StepSpecs
 	if stepFactory == nil {
-		stepFactory = defaultStepSpecs
+		stepFactory = func(cfg ValidatedConfig) []StepSpec {
+			return defaultStepSpecs(cfg, opts)
+		}
 	}
 	s := &Server{
 		csrfToken: token,
@@ -506,8 +510,10 @@ func (s *Server) validCSRFToken(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(provided), []byte(s.csrfToken)) == 1
 }
 
-func defaultStepSpecs(_ ValidatedConfig) []StepSpec {
-	return nil
+func defaultStepSpecs(_ ValidatedConfig, opts Options) []StepSpec {
+	return []StepSpec{
+		provisionConnectorsStep(opts.GitHubAPIBaseURL, opts.HTTPClient),
+	}
 }
 
 func generateCSRFToken() (string, error) {
