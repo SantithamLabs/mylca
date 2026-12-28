@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -87,6 +88,53 @@ func (s *webhookServer) requirePending(t *testing.T, rows, wakes int) {
 	}
 	if total != rows || processed != 0 || len(s.wake) != wakes {
 		t.Fatalf("inbox rows = %d (%d processed), wakes = %d, want %d pending rows and %d wakes", total, processed, len(s.wake), rows, wakes)
+	}
+}
+
+func TestWebhookCommitBeforeWakeAndResponse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	state, err := store.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	reader, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+
+	wake := make(chan struct{}, 1)
+	response := httptest.NewRecorder()
+	response.Code = 0
+	record := func(ctx context.Context, event github.Event, received time.Time) (bool, error) {
+		if response.Code != 0 || len(wake) != 0 {
+			t.Fatal("response or scheduler wake before commit")
+		}
+		return state.RecordDelivery(ctx, event, received)
+	}
+	handler := newPublicHandler(testConfig(), record, wake, log.Default())
+	handler.ServeHTTP(response, webhookRequest("delivery-1", assignment))
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", response.Code)
+	}
+	select {
+	case <-wake:
+		var number int
+		err := reader.QueryRowContext(t.Context(), `SELECT json_extract(payload_json, '$.issue_number')
+			FROM inbox WHERE delivery_id = 'delivery-1' AND processed_at IS NULL`).Scan(&number)
+		if err != nil || number != 7 {
+			t.Fatalf("pending issue at wake = %d, err = %v", number, err)
+		}
+	default:
+		t.Fatal("missing scheduler wake")
+	}
+
+	response = httptest.NewRecorder()
+	response.Code = 0
+	handler.ServeHTTP(response, webhookRequest("delivery-1", assignment))
+	if response.Code != http.StatusOK || len(wake) != 0 {
+		t.Errorf("duplicate status = %d, wakes = %d, want 200 and no wake", response.Code, len(wake))
 	}
 }
 

@@ -54,16 +54,10 @@ func (r router) prepare(ctx context.Context, d store.Delivery, task store.Task) 
 			strings.EqualFold(event.PRAuthor.Login, r.cfg.GitHubBotLogin) || task.IsBotAuthoredPR {
 			return decision{action: ignore}, nil
 		}
-	case "issue_comment":
-		if event.PRNumber == 0 || event.Comment == nil || !event.Comment.MentionsBot || task.ID == "" {
-			return decision{action: ignore}, nil
-		}
-		if task.IsBotAuthoredPR {
-			return decision{action: enqueue, mode: "CODE"}, nil
-		}
-		return decision{action: enqueue, mode: "REPLY"}, nil
+	case "issue_comment", "pull_request_review_comment":
+		return routeComment(event, task), nil
 	default:
-		// Preserve review feedback and CI completions for E02-04/05 and E08.
+		// Preserve submitted reviews and CI completions for E02-05 and E08.
 		return decision{action: deferDelivery}, nil
 	}
 
@@ -107,4 +101,22 @@ func (r router) prepare(ctx context.Context, d store.Delivery, task store.Task) 
 		return progress.failure(errors.New("missing upstream default branch")), nil
 	}
 	return r.assignment(ctx, api, up, d, task, plan, progress)
+}
+
+func routeComment(event github.Event, task store.Task) decision {
+	if event.Action != "created" || event.PRNumber <= 0 || task.ID == "" || event.Comment == nil {
+		return decision{action: ignore}
+	}
+	inline := event.EventType == "pull_request_review_comment"
+	if inline && task.IsBotAuthoredPR {
+		// E02-05 groups bot PR feedback by review, even without a mention.
+		return decision{action: deferDelivery}
+	}
+	if !event.Comment.MentionsBot || (inline && event.Comment.ThreadRootID <= 0) {
+		return decision{action: ignore}
+	}
+	if task.IsBotAuthoredPR {
+		return decision{action: enqueue, mode: "CODE", forkRepoID: task.ForkRepoID}
+	}
+	return decision{action: enqueue, mode: "REPLY"}
 }

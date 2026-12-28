@@ -39,11 +39,13 @@ One scheduler drains the inbox in SQLite insertion order on startup and after we
 
 An explicit review request for the bot on a human PR queues `REVIEW` using only upstream access. An issue assignment queues `CODE` once the bot is still assigned and its fork and default branch commit are verified. For a missing fork the scheduler records the destination before creation, shares the request across assignments and leaves [Actions disabled on the new fork](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflows-in-forked-repositories).
 
-Inspect `inbox.routing_json` for the destination, request phase and reason for a delay or rejection. The scheduler stores `retry_after` and backs off from one to eight seconds within a 15-second window per wake. A later wake or sweep resumes due checks. After correcting a policy denial or name collision, send a fresh assignment. The scheduler also processes closures and ignored events and queues direct mentions on tracked PRs. Review feedback and workflow completions remain pending for their handlers.
+Inspect `inbox.routing_json` for the destination, request phase and reason for a delay or rejection. The scheduler stores `retry_after` and backs off from one to eight seconds within a 15-second window per wake. A later wake or sweep resumes due checks. After correcting a policy denial or name collision, send a fresh assignment.
+
+On a tracked PR, mention the bot in the conversation to queue `CODE` on a bot PR or `REPLY` on a human PR. Include `/model <alias>` to forward a model request for Worker authorization. On human PRs, inline mentions queue `REPLY` only in an existing review thread. Comments never create tasks or authorize formal reviews. Bot PR inline feedback, submitted reviews and workflow completions remain pending for their handlers.
 
 ## Verify webhook recovery and latency
 
-Use the `integration` build tag to run the HTTP integration tests and warm benchmark. They use signed fixtures, a loopback server, a temporary SQLite file and a buffered scheduler wake channel. They run without live credentials.
+Run `go test ./...` for unit tests. Add the `integration` build tag to include the SQLite, scheduler and webhook integration tests and enable the warm benchmark. These tests use temporary databases and local fixtures without live credentials.
 
 ```sh
 devenv shell -- go test -tags=integration ./...
