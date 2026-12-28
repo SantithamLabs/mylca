@@ -19,10 +19,11 @@ type CITarget struct {
 }
 
 type CIReport struct {
-	State  string  `json:"state"`
-	Commit string  `json:"commit"`
-	Base   string  `json:"base"`
-	Failed []Check `json:"failed,omitempty"`
+	Upstream Repository `json:"-"`
+	State    string     `json:"state"`
+	Commit   string     `json:"commit"`
+	Base     string     `json:"base"`
+	Failed   []Check    `json:"failed,omitempty"`
 }
 
 type Check struct {
@@ -186,7 +187,7 @@ func (api *API) RequiredChecks(ctx context.Context, t CITarget) (CIReport, error
 	if err != nil {
 		return CIReport{}, err
 	}
-	var report CIReport
+	report := CIReport{Upstream: up}
 	var cursor any
 	var results []result
 	var merge bool

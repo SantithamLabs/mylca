@@ -25,3 +25,12 @@ func JobCheck(name, conclusion string, required bool, job int) string {
 	return fmt.Sprintf(`{"id":"check-%d","name":%q,"status":"COMPLETED","conclusion":%q,"isRequired":%t,
  "detailsUrl":"https://github.com/org/current/actions/runs/20/job/%d","checkSuite":{"app":{"databaseId":15368}}}`, job, name, conclusion, required, job)
 }
+
+func (g *Gateway) Actions(head string, attempt int, conclusion string) {
+	g.SetRoute("repos/org/current/actions/runs/20", fmt.Sprintf(`{"id":20,"run_attempt":%d,"repository":{"id":12},"head_repository":{"id":44},"head_branch":"mylca/issue-1","head_sha":%q,"event":"pull_request","status":"completed"}`, attempt, head))
+	var jobs []string
+	for i, name := range []string{"build", "test", "extra"} {
+		jobs = append(jobs, fmt.Sprintf(`{"id":%d,"name":%q,"run_id":20,"head_sha":%q,"run_attempt":%d,"status":"completed","conclusion":%q,"steps":[{"number":1,"conclusion":"success"},{"number":2,"conclusion":%q}]}`, 31+i, name, head, attempt, conclusion, conclusion))
+	}
+	g.SetRoute(fmt.Sprintf("repos/org/current/actions/runs/20/attempts/%d/jobs", attempt), `{"total_count":3,"jobs":[`+strings.Join(jobs, ",")+`]}`)
+}

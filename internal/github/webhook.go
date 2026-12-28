@@ -64,6 +64,7 @@ type Event struct {
 	ReviewState       string       `json:"review_state,omitempty"`
 	ReviewCommentIDs  []int64      `json:"review_comment_ids,omitempty"` // Unique inline feedback merged into a coding turn.
 	Comment           *Comment     `json:"comment,omitempty"`
+	CIFailures        []CIFailure  `json:"ci_failures,omitempty"`
 	WorkflowRun       *WorkflowRun `json:"workflow_run,omitempty"`
 }
 

@@ -34,12 +34,17 @@ func (r router) ci(ctx context.Context, e github.Event, t store.Task) (decision,
 	defer cancel()
 	api, err := github.Connect(ctx, r.gateway, r.cfg)
 	var report github.CIReport
+	var failures []github.CIFailure
+	target := github.CITarget{RepoID: t.RepoID, ForkID: t.ForkRepoID, PR: t.PRNumber, Branch: t.BranchName, Head: t.LastPushedSHA}
 	if err == nil {
-		report, err = api.RequiredChecks(ctx, github.CITarget{RepoID: t.RepoID, ForkID: t.ForkRepoID, PR: t.PRNumber, Branch: t.BranchName, Head: t.LastPushedSHA})
+		report, err = api.RequiredChecks(ctx, target)
+		if err == nil {
+			failures, err = api.ActionableFailures(ctx, target, report)
+		}
 	}
 	if err != nil {
 		return decision{action: retryDelivery, routingJSON: routingProgress{Phase: "unverifiable", Reason: err.Error()}.encode()}, nil
 	}
 	data, _ := json.Marshal(report)
-	return decision{action: ignore, routingJSON: string(data)}, nil
+	return decision{action: ignore, routingJSON: string(data), failures: failures, baseRef: report.Base}, nil
 }

@@ -79,6 +79,9 @@ func newScheduler(state *store.Store, cfg config.Config, opts Options, admitEnab
 	if cfg.MaxConcurrentWorkers == 0 {
 		cfg.MaxConcurrentWorkers = store.DefaultMaxConcurrentWorkers
 	}
+	if cfg.MaxCIFixAttempts <= 0 {
+		cfg.MaxCIFixAttempts = 3
+	}
 	if cfg.TurnTimeout == 0 {
 		cfg.TurnTimeout = 20 * time.Minute
 	}
@@ -277,6 +280,11 @@ func (s *Scheduler) route(ctx context.Context, d store.Delivery, delay time.Dura
 	err = s.state.WithTx(ctx, func(tx *store.Tx) error {
 		if err := tx.ClaimDelivery(ctx, d, task, now, retryAt, plan.routingJSON); err != nil {
 			return err
+		}
+		if len(plan.failures) > 0 {
+			d.Event.CIFailures = plan.failures
+			d.Event.BaseRef = plan.baseRef
+			return tx.QueueRepair(ctx, task, d.Event, s.cfg.MaxCIFixAttempts, now)
 		}
 		if plan.action != enqueue && plan.action != queueFeedback {
 			return nil

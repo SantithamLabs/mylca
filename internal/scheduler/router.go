@@ -34,6 +34,7 @@ type decision struct {
 	retryAt      time.Time
 	readyAfter   time.Time
 	request      *forkRequest
+	failures     []github.CIFailure
 }
 
 type router struct {

@@ -2,7 +2,12 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"time"
+
+	"github.com/dkh/mylca/internal/github"
 )
 
 // ScheduleCI queues durable reconciliation work for the daily sweep. A push
@@ -10,6 +15,7 @@ import (
 func (s *Store) ScheduleCI(ctx context.Context, now time.Time) error {
 	return s.WithTx(ctx, func(tx *Tx) error { return tx.scheduleCI(ctx, "", now) })
 }
+
 func (tx *Tx) scheduleCI(ctx context.Context, taskID string, now time.Time) error {
 	id, err := newID()
 	if err != nil {
@@ -33,4 +39,52 @@ func (s *Store) Publishing(ctx context.Context, id string) (bool, error) {
 	var pending bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM turns WHERE task_id=? AND mode='CODE' AND status='RUNNING')`, id).Scan(&pending)
 	return pending, err
+}
+
+// QueueRepair runs under ClaimDelivery's write lock. The per-head key remains
+// occupied even after a skipped, failed or completed attempt.
+func (tx *Tx) QueueRepair(ctx context.Context, t Task, e github.Event, limit int64, now time.Time) error {
+	var eligible bool
+	err := tx.sql.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND state!='DESTROYED'
+ AND is_bot_authored_pr=1 AND pr_number=? AND last_pushed_sha=? AND ci_fix_attempts<?)`,
+		t.ID, t.PRNumber, e.WorkflowRun.HeadSHA, limit).Scan(&eligible)
+	if err != nil || !eligible {
+		return err
+	}
+	e.PRNumber, e.ForkRepoID, e.RepoFullName = t.PRNumber, t.ForkRepoID, t.RepoFullName
+	for i := range e.CIFailures {
+		e.CIFailures[i].ObservedAt = now.UTC()
+	}
+	id, inserted, err := tx.QueueTurn(ctx, t.ID, TurnRequest{Event: e, Mode: "CODE", DedupKey: "ci:" + t.LastPushedSHA}, now)
+	if err != nil || inserted {
+		return err
+	}
+	var raw []byte
+	err = tx.sql.QueryRowContext(ctx, `SELECT payload_json FROM turns WHERE id=? AND status='QUEUED' AND dispatched_at IS NULL`, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var first github.Event
+	if err := json.Unmarshal(raw, &first); err != nil {
+		return err
+	}
+	seen := map[int64]bool{}
+	for _, f := range first.CIFailures {
+		seen[f.JobID] = true
+	}
+	for _, f := range e.CIFailures {
+		if !seen[f.JobID] {
+			first.CIFailures = append(first.CIFailures, f)
+			seen[f.JobID] = true
+		}
+	}
+	data, err := json.Marshal(first)
+	if err != nil {
+		return err
+	}
+	_, err = tx.sql.ExecContext(ctx, "UPDATE turns SET payload_json=? WHERE id=?", string(data), id)
+	return err
 }

@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"database/sql"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -54,4 +55,67 @@ func TestWorkflowRouting(t *testing.T) {
 	if err := db.QueryRow("SELECT json_extract(routing_json,'$.phase') FROM inbox WHERE processed_at IS NULL").Scan(&phase); err != nil || phase != "unverifiable" {
 		t.Fatal(phase, err)
 	}
+}
+
+func TestRepairPerHead(t *testing.T) {
+	h := newE2EHarness(t, time.Now())
+	task := h.CreateIssueTask(12, 44, "org/current", "trunk", 1)
+	s := NewWithGateway(h.store, h.gh.Config, connectors.Gateway{Transport: h.gh})
+	db, err := sql.Open("sqlite", h.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	exec := func(q string) {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("UPDATE tasks SET pr_number=7,last_pushed_sha='a',state='DORMANT'")
+	h.gh.SetRoute("repos/org/current/rules/branches/trunk", `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build"},{"context":"test"},{"context":"external"}]}}]`)
+	drain := func(head string, want int, nodes ...string) {
+		nodes = append(nodes, testgithub.JobCheck("extra", "FAILURE", false, 33), `{"id":"provider","context":"external","isRequired":true,"state":"FAILURE"}`)
+		h.gh.SetRoute("graphql", testgithub.Checks(head, "", nodes...))
+		h.gh.Actions(head, 1, "failure")
+		if err := s.Drain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := db.QueryRow("SELECT count(*) FROM turns").Scan(&n); err != nil || n != want {
+			t.Fatalf("turns=%d, want %d, err=%v", n, want, err)
+		}
+	}
+	read := func() []github.CIFailure {
+		var payload []byte
+		if err := db.QueryRow("SELECT payload_json FROM turns WHERE dedup_key='ci:a' AND mode='CODE'").Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
+		var e github.Event
+		if err := json.Unmarshal(payload, &e); err != nil {
+			t.Fatal(err)
+		}
+		return e.CIFailures
+	}
+	build := testgithub.JobCheck("build", "FAILURE", true, 31)
+	test := testgithub.JobCheck("test", "FAILURE", true, 32)
+	drain("a", 0)
+	drain("a", 1, build)
+	first := read()
+	if len(first) != 1 || first[0].JobID != 31 || first[0].RunID != 20 || first[0].ObservedAt.IsZero() {
+		t.Fatal(first)
+	}
+	drain("a", 1, test, build)
+	got := read()
+	if len(got) != 2 || got[1].JobID != 32 || got[0].ObservedAt != first[0].ObservedAt {
+		t.Fatal(got)
+	}
+	exec("UPDATE turns SET status='COMPLETED'")
+	drain("a", 1, test, build)
+	exec("UPDATE tasks SET last_pushed_sha='b'")
+	drain("b", 2, test)
+	if n, _, err := h.store.TaskCIState(t.Context(), task.ID); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	exec("UPDATE tasks SET last_pushed_sha='c',ci_fix_attempts=3")
+	drain("c", 2, test)
 }
