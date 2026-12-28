@@ -53,9 +53,15 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+type sqlExecutor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // Tx groups store operations in a single SQLite transaction.
 type Tx struct {
-	sql *sql.Tx
+	sql sqlExecutor
 }
 
 // WithTx commits only when fn succeeds. Keep external calls outside fn.
@@ -71,6 +77,35 @@ func (s *Store) WithTx(ctx context.Context, fn func(*Tx) error) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit store transaction: %w", err)
 	}
+	return nil
+}
+
+// WithWriteTx acquires a SQLite RESERVED write lock immediately via BEGIN
+// IMMEDIATE so competing write transactions serialize cleanly under busy_timeout
+// instead of failing on read-to-write lock upgrades.
+func (s *Store) WithWriteTx(ctx context.Context, fn func(*Tx) error) error {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire store connection: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("begin immediate store transaction: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+	if err := fn(&Tx{sql: conn}); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("commit immediate store transaction: %w", err)
+	}
+	committed = true
 	return nil
 }
 
