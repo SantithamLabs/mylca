@@ -26,6 +26,7 @@ type proposal struct {
 }
 
 type publication struct {
+	SelectedModel string
 	github.Publication
 	Reason                               string
 	Oversized, Pushed, Sent, MissingOnce bool
@@ -68,6 +69,7 @@ func (p githubPublisher) plan(ctx context.Context, turn dispatch, progress turnP
 			return plan, github.Denied("unsafe summary")
 		}
 	}
+	plan.SelectedModel = progress.SelectedModel
 	plan.Publication = github.Publication{TurnID: turn.TurnID, Outcome: a.Outcome, Summary: a.Summary}
 	switch turn.Mode + "/" + a.Outcome {
 	case "CODE/PUSHED":
@@ -90,7 +92,7 @@ func (p githubPublisher) plan(ctx context.Context, turn dispatch, progress turnP
 }
 
 func (plan publication) result(turn dispatch, id int64) (json.RawMessage, error) {
-	res := turnResult{TurnID: turn.TurnID, Mode: turn.Mode, Status: resultStatusCompleted, Outcome: plan.Outcome, PRNumber: turn.Event.PRNumber, Reason: plan.Reason}
+	res := turnResult{SelectedModel: plan.SelectedModel, TurnID: turn.TurnID, Mode: turn.Mode, Status: resultStatusCompleted, Outcome: plan.Outcome, PRNumber: turn.Event.PRNumber, Reason: plan.Reason}
 	switch plan.Outcome {
 	case "COMMENT", "REQUEST_CHANGES":
 		res.ReviewID = id

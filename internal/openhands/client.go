@@ -23,6 +23,8 @@ const conversations = "/api/conversations"
 // Client has one owner, the serial Worker turn loop. Only the UUID survives
 // a process restart. Neither provider configuration nor prompts go in state.
 type Client struct {
+	bound      LLM
+	generation uint64
 	root, base string
 	http       *http.Client
 }
@@ -257,4 +259,25 @@ func (c *Client) Inspect(ctx context.Context, id, turn string) (Inspection, erro
 		next = page.Next
 	}
 	return Inspection{}, errors.New("repeated event page")
+}
+
+// Bind only caches a confirmed binding for the life of this server process.
+// After a lost response the next bind must explicitly reapply the selection.
+func (c *Client) Bind(ctx context.Context, generation uint64, llm LLM) (string, error) {
+	before, err := c.state()
+	if err != nil {
+		return "", err
+	}
+	id, err := c.Open(ctx, llm)
+	if err != nil {
+		return "", err
+	}
+	if before.ID != "" && (generation != c.generation || c.bound != llm) {
+		c.bound = LLM{}
+		if err = c.send(ctx, conversations+"/"+id+"/switch_llm", map[string]LLM{"llm": llm}); err != nil {
+			return "", err
+		}
+	}
+	c.bound, c.generation = llm, generation
+	return id, nil
 }

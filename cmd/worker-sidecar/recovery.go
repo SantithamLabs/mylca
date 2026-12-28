@@ -36,6 +36,7 @@ const (
 // turnProgress records crash-safe execution progress inside /workspace/.turns/{turn_id}/progress.json.
 // Never store credentials or gateway URLs here.
 type turnProgress struct {
+	SelectedModel string `json:"selected_model,omitempty"`
 	gitwork.Pin
 	Target         *github.TurnContext `json:"target,omitempty"`
 	ReviewDiff     string              `json:"review_diff,omitempty"`
@@ -504,6 +505,24 @@ func (s *sidecar) runWorkflow(
 
 			if progress.Phase == phaseAccepted {
 				next := progress
+				if preparer, ok := s.agent.(interface {
+					Prepare(context.Context, dispatch, *github.WorkerAccess, *turnProgress) error
+				}); ok {
+					if err := preparer.Prepare(ctx, turn, access, &next); err != nil {
+						if checkStopped() || ctx.Err() != nil {
+							return
+						}
+						outcomeBytes, err = marshalFailureResult(turn, resultStatusFailed, "cannot initialize Agent Server or selected model")
+						if err != nil || writeFileAtomic(outcomePath, outcomeBytes) != nil {
+							return
+						}
+						next.Phase = phaseOutcomeStored
+						if saveProgress(next) != nil {
+							return
+						}
+						break
+					}
+				}
 				next.Phase = phasePromptSubmitting
 				if err := saveProgress(next); err != nil {
 					return

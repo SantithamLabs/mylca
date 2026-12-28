@@ -19,6 +19,7 @@ type TurnContext struct {
 }
 
 type Feedback struct {
+	AuthorID           int64
 	ID, Root           int64
 	Author, Body, Path string
 }
@@ -149,7 +150,7 @@ func (api *API) feedback(ctx context.Context, t *TurnContext, e Event) error {
 			found := false
 			for _, c := range comments {
 				found = found || c.GetID() == e.Comment.ID
-				t.Conversation = append(t.Conversation, Feedback{ID: c.GetID(), Author: c.GetUser().GetLogin(), Body: c.GetBody()})
+				t.Conversation = append(t.Conversation, Feedback{AuthorID: c.GetUser().GetID(), ID: c.GetID(), Author: c.GetUser().GetLogin(), Body: c.GetBody()})
 			}
 			if !found {
 				return Denied("missing conversation comment")
@@ -180,7 +181,7 @@ func (api *API) feedback(ctx context.Context, t *TurnContext, e Event) error {
 			foundRoot = true
 		}
 		delete(needed, c.GetID())
-		t.Inline = append(t.Inline, Feedback{c.GetID(), c.GetInReplyTo(), c.GetUser().GetLogin(), c.GetBody(), c.GetPath()})
+		t.Inline = append(t.Inline, Feedback{AuthorID: c.GetUser().GetID(), ID: c.GetID(), Root: c.GetInReplyTo(), Author: c.GetUser().GetLogin(), Body: c.GetBody(), Path: c.GetPath()})
 	}
 	if !foundRoot || len(needed) > 0 {
 		return Denied("missing review thread or feedback")

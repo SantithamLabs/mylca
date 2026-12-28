@@ -118,3 +118,50 @@ func TestPinnedServer(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestBindOrder(t *testing.T) {
+	var id string
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == conversations {
+			var data struct {
+				ID string `json:"conversation_id"`
+			}
+			json.NewDecoder(r.Body).Decode(&data)
+			id = data.ID
+			calls = append(calls, "create")
+		}
+		switch filepath.Base(r.URL.Path) {
+		case "switch_llm":
+			var b struct {
+				LLM LLM `json:"llm"`
+			}
+			json.NewDecoder(r.Body).Decode(&b)
+			calls = append(calls, b.LLM.Model)
+			fmt.Fprintf(w, `{"success":%t}`, b.LLM.Model != "bad")
+		case "events":
+			calls = append(calls, "prompt")
+			fmt.Fprint(w, `{"success":true}`)
+		default:
+			fmt.Fprintf(w, `{"id":%q,"execution_status":"idle"}`, id)
+		}
+	}))
+	defer srv.Close()
+	c := New(t.TempDir())
+	c.base = srv.URL
+	run := func(gen uint64, name string) error {
+		got, err := c.Bind(t.Context(), gen, LLM{Model: name})
+		if err != nil {
+			return err
+		}
+		return c.Submit(t.Context(), got, "turn", "task")
+	}
+	for i, m := range []string{"first", "first", "next", "next", "bad"} {
+		if err := run(uint64(1+i/3), m); (err != nil) != (m == "bad") {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(calls, ",") != "create,prompt,prompt,next,prompt,next,prompt,bad" {
+		t.Fatal(calls)
+	}
+}
