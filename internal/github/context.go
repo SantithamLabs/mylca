@@ -193,3 +193,17 @@ func (api *API) conversation(ctx context.Context, u Repository, n int) ([]*gh.Is
 		return api.client.Issues.ListComments(ctx, u.Owner, u.Name, n, &gh.IssueListCommentsOptions{ListOptions: *o})
 	})
 }
+
+// Recheck resolves canonical names again, including after a rename. A
+// visibility change invalidates the entire turn even if the fork followed it.
+func (api *API) Recheck(ctx context.Context, mode string, e Event, before TurnContext) (TurnContext, error) {
+	now, err := api.LoadTurn(ctx, mode, e)
+	if err != nil {
+		return now, err
+	}
+	if now.Upstream.ID != before.Upstream.ID || now.Upstream.Visibility != before.Upstream.Visibility ||
+		now.Fork.ID != before.Fork.ID || now.Base != before.Base || now.Branch != before.Branch {
+		return now, Denied("repository or target changed")
+	}
+	return now, nil
+}
