@@ -53,6 +53,27 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// Tx groups store operations in a single SQLite transaction.
+type Tx struct {
+	sql *sql.Tx
+}
+
+// WithTx commits only when fn succeeds. Keep external calls outside fn.
+func (s *Store) WithTx(ctx context.Context, fn func(*Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin store transaction: %w", err)
+	}
+	defer tx.Rollback()
+	if err := fn(&Tx{sql: tx}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit store transaction: %w", err)
+	}
+	return nil
+}
+
 func initialize(ctx context.Context, db *sql.DB) error {
 	// WAL is persistent for the database and must be set outside a transaction.
 	var journalMode string
