@@ -4,7 +4,7 @@
 
 ## Run the router locally
 
-The router requires three environment variables.
+Webhook intake requires three environment variables.
 
 | Variable | Value |
 | --- | --- |
@@ -27,11 +27,19 @@ The router returns `202` after committing a new delivery, `200` for duplicates o
 
 The router initializes its SQLite database before listening. The default path is `/var/lib/orchestrator/state.db`. Set `STATE_DB_PATH` to a file in an existing writable directory to override it, and reuse the same path across restarts to keep the state.
 
+## Enable assignment and review routing
+
+Set `GITHUB_API_CONNECTOR_ID` to the non-secret ID of the bot's GitHub OAuth connection on the orchestrator Sprite. Grant access to the [API routes in the spec](docs/SPEC.md#41-github-connectors-and-network). The scheduler discovers the connection through the [Sprites gateway](https://docs.fly.io/sprites/sprites-2/connectors) and checks the bot login before routing. Missing or unavailable connections leave affected deliveries pending. Webhook intake and PR closure handling continue independently. Keep GitHub tokens outside the router.
+
+Grant the bot Read access to each opted-in public or private repository in the configured organization. For public repositories the scheduler also checks the bot's explicit grants. New tasks use the `DEFAULT_MODEL` alias, which defaults to `gemini-flash-lite`. Set it to match the Worker deployment.
+
 ## Inbox scheduling
 
 One scheduler drains the inbox in SQLite insertion order on startup and after webhook wakes. A sweep can call `Scheduler.Drain` on the same owner. Each delivery commits its task and turn changes together with `processed_at`. Failed and deferred deliveries remain pending while the scheduler continues with later rows.
 
-The scheduler processes closures and ignored events, and queues direct mentions on tracked PRs. Assignments and review requests that need live GitHub verification, review feedback and workflow completions stay pending for their routing handlers. When a handler reports a pending fork, the scheduler saves the retry time and backs off from one to eight seconds within a 15-second window per wake. A later wake or sweep resumes due checks.
+An explicit review request for the bot on a human PR queues `REVIEW` using only upstream access. An issue assignment queues `CODE` once the bot is still assigned and its fork and default branch commit are verified. For a missing fork the scheduler records the destination before creation, shares the request across assignments and leaves [Actions disabled on the new fork](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflows-in-forked-repositories).
+
+Inspect `inbox.routing_json` for the destination, request phase and reason for a delay or rejection. The scheduler stores `retry_after` and backs off from one to eight seconds within a 15-second window per wake. A later wake or sweep resumes due checks. After correcting a policy denial or name collision, send a fresh assignment. The scheduler also processes closures and ignored events and queues direct mentions on tracked PRs. Review feedback and workflow completions remain pending for their handlers.
 
 ## Verify webhook recovery and latency
 

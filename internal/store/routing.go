@@ -100,3 +100,38 @@ func (tx *Tx) ClaimDelivery(ctx context.Context, d Delivery, expected Task, now,
 	}
 	return nil
 }
+
+// PendingFork shares an in-flight creation across assignments for an upstream.
+// An acknowledgement takes priority over an earlier uncertain outcome.
+func (s *Store) PendingFork(ctx context.Context, repoID int64) (string, time.Time, error) {
+	var info, retry string
+	err := s.db.QueryRowContext(ctx, `SELECT routing_json, retry_after FROM inbox
+		WHERE processed_at IS NULL AND repo_id = ? AND event_type = 'issues'
+		AND retry_after IS NOT NULL AND json_valid(routing_json)
+		AND json_extract(routing_json, '$.destination') IS NOT NULL
+		ORDER BY json_extract(routing_json, '$.phase') = 'accepted' DESC, retry_after DESC
+		LIMIT 1`, repoID).Scan(&info, &retry)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", time.Time{}, nil
+	}
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	due, err := time.Parse(time.RFC3339Nano, retry)
+	return info, due, err
+}
+
+// RecordForkResult replaces only the outstanding request intent. Losing this
+// write leaves an ambiguous request, so recovery looks up the destination.
+func (s *Store) RecordForkResult(ctx context.Context, id, intent, outcome string, retryAt time.Time) error {
+	var retry, processed any
+	if retryAt.IsZero() {
+		processed = timestamp(time.Now())
+	} else {
+		retry = timestamp(retryAt)
+	}
+	var saved string
+	return s.db.QueryRowContext(ctx, `UPDATE inbox SET routing_json = ?, retry_after = ?, processed_at = ?
+		WHERE delivery_id = ? AND routing_json = ? AND processed_at IS NULL RETURNING delivery_id`,
+		outcome, retry, processed, id, intent).Scan(&saved)
+}

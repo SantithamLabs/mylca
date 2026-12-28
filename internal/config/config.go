@@ -12,10 +12,12 @@ import (
 )
 
 type Config struct {
-	GitHubWebhookSecret string
-	GitHubOrgID         int64
-	GitHubBotLogin      string
-	StateDBPath         string
+	GitHubWebhookSecret  string
+	GitHubOrgID          int64
+	GitHubBotLogin       string
+	GitHubAPIConnectorID string
+	DefaultModel         string
+	StateDBPath          string
 
 	IdleTimeoutMS         int64
 	LeaseTTL              time.Duration
@@ -62,6 +64,7 @@ func load(lookupEnv func(string) (string, bool)) (Config, error) {
 		GitHubWebhookSecret:   secret,
 		GitHubOrgID:           orgID,
 		GitHubBotLogin:        botLogin,
+		DefaultModel:          "gemini-flash-lite",
 		StateDBPath:           "/var/lib/orchestrator/state.db",
 		IdleTimeoutMS:         30_000,
 		LeaseTTL:              10 * time.Minute,
@@ -72,6 +75,15 @@ func load(lookupEnv func(string) (string, bool)) (Config, error) {
 		ReviewCoalesceWindow:  5 * time.Second,
 		MaxCIFixAttempts:      3,
 		InactiveWorkerTTL:     30 * 24 * time.Hour,
+	}
+	// Discovery failures must not prevent webhook intake or cleanup.
+	connectorID, _ := lookupEnv("GITHUB_API_CONNECTOR_ID")
+	cfg.GitHubAPIConnectorID = strings.TrimSpace(connectorID)
+	if model, ok := lookupEnv("DEFAULT_MODEL"); ok {
+		if strings.TrimSpace(model) == "" {
+			return Config{}, errors.New("DEFAULT_MODEL must be a model alias")
+		}
+		cfg.DefaultModel = strings.TrimSpace(model)
 	}
 	if path, ok := lookupEnv("STATE_DB_PATH"); ok {
 		if strings.TrimSpace(path) == "" {

@@ -29,7 +29,7 @@ func run() error {
 	defer state.Close()
 
 	schedulerWake := make(chan struct{}, 1)
-	owner := scheduler.New(state, cfg.GitHubBotLogin)
+	owner := scheduler.New(state, cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

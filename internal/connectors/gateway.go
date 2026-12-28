@@ -1,0 +1,105 @@
+// Package connectors discovers the connections granted to the calling Sprite.
+package connectors
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"path"
+	"strings"
+	"time"
+)
+
+const listURL = "http://sprite.internal/v1/gateway/list"
+
+// Gateway uses a direct transport to the internal host, independent of proxy
+// settings. Tests can substitute a local transport without changing the origin.
+type Gateway struct {
+	Transport http.RoundTripper
+}
+
+var direct = &http.Transport{IdleConnTimeout: 30 * time.Second}
+
+type connection struct {
+	ID       string `json:"id"`
+	Provider string `json:"provider"`
+	Type     string `json:"connection_type"`
+	BaseURL  string `json:"gateway_base_url"`
+	Allowed  *bool  `json:"allowed"`
+}
+
+// Resolve selects exactly one allowed connection. The provider alone cannot
+// select among multiple accounts. Never include discovery content in errors.
+func (g Gateway) Resolve(ctx context.Context, id, provider string) (string, error) {
+	if strings.TrimSpace(id) == "" || provider == "" {
+		return "", errors.New("missing connector ID or provider")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+	if err != nil {
+		return "", err
+	}
+	client := http.Client{Timeout: 10 * time.Second, Transport: g}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", errors.New("connector discovery unavailable")
+	}
+	defer resp.Body.Close()
+	var list struct {
+		Connections []connection `json:"connections"`
+		Restricted  []connection `json:"restricted"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&list) != nil {
+		return "", errors.New("connector discovery failed")
+	}
+	for _, c := range list.Restricted {
+		if c.ID == id {
+			return "", errors.New("connector restricted")
+		}
+	}
+	var base string
+	for _, c := range list.Connections {
+		if c.ID != id {
+			continue
+		}
+		if base != "" || c.Provider != provider || (c.Allowed != nil && !*c.Allowed) ||
+			(provider == "github" && c.Type != "" && c.Type != "oauth") {
+			return "", errors.New("ambiguous or mismatched connector")
+		}
+		u, err := url.Parse(c.BaseURL)
+		if err != nil || !internalURL(u) || u.RawQuery != "" || u.Fragment != "" ||
+			u.ForceQuery || u.Path == "" || u.Path == "/" || u.RawPath != "" {
+			return "", errors.New("invalid connector gateway URL")
+		}
+		base = strings.TrimSuffix(c.BaseURL, "/") + "/"
+	}
+	if base == "" {
+		return "", errors.New("connector unavailable")
+	}
+	return base, nil
+}
+
+func internalURL(u *url.URL) bool {
+	return u.Scheme == "http" && u.Host == "sprite.internal" && u.User == nil &&
+		path.Clean(u.Path) == strings.TrimSuffix(u.Path, "/") && !strings.Contains(u.Path, `\`)
+}
+
+// RoundTrip guards SDK requests as well as discovery. Reject redirects at the
+// transport boundary so they cannot change the connection or replay a POST.
+func (g Gateway) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !internalURL(req.URL) || req.Header.Get("Authorization") != "" {
+		return nil, errors.New("invalid gateway request")
+	}
+	transport := g.Transport
+	if transport == nil {
+		transport = direct
+	}
+	resp, err := transport.RoundTrip(req)
+	if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		resp.Body.Close()
+		return nil, errors.New("unexpected gateway redirect")
+	}
+	return resp, err
+}

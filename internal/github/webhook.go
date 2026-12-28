@@ -50,6 +50,7 @@ type Event struct {
 	Action       string `json:"action"`
 	RepoID       int64  `json:"repo_id"`
 	RepoFullName string `json:"repo_full_name"`
+	ForkRepoID   int64  `json:"fork_repo_id,omitempty"` // Set only after routing verifies the fork.
 	Sender       *User  `json:"sender,omitempty"`
 
 	IssueNumber       int          `json:"issue_number,omitempty"`

@@ -44,7 +44,7 @@ func TestWebhookWakeDrainsPastDeferredWorkflow(t *testing.T) {
 		logger := log.New(io.Discard, "", 0)
 		wake := make(chan struct{}, 1)
 		handler := newPublicHandler(cfg, state.RecordDelivery, wake, logger)
-		owner := scheduler.New(state, cfg.GitHubBotLogin)
+		owner := scheduler.New(state, cfg)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)

@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/dkh/mylca/internal/config"
 	"github.com/dkh/mylca/internal/github"
 	"github.com/dkh/mylca/internal/store"
 )
@@ -27,7 +28,7 @@ func openScheduler(t *testing.T, path string) (*Scheduler, *sql.DB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	return New(state, "helper"), db
+	return New(state, config.Config{GitHubBotLogin: "helper"}), db
 }
 
 func assignment(id string, number int) github.Event {
@@ -164,7 +165,7 @@ func TestForkRetryRespectsRestartWakeAndSweep(t *testing.T) {
 			}
 			calls++
 			if calls == 1 {
-				return decision{action: waitForFork, routingJSON: phase}, nil
+				return decision{action: retryDelivery, routingJSON: phase}, nil
 			}
 			if d.RoutingJSON != phase || time.Now().Before(d.RetryAfter) {
 				t.Errorf("premature or lost fork retry: %+v", d)
@@ -205,7 +206,7 @@ func TestBoundedForkBackoff(t *testing.T) {
 		var attempts []time.Duration
 		s.prepare = func(context.Context, store.Delivery, store.Task) (decision, error) {
 			attempts = append(attempts, time.Since(start))
-			return decision{action: waitForFork}, nil
+			return decision{action: retryDelivery}, nil
 		}
 		wake := runOwner(t, s)
 		time.Sleep(time.Hour)

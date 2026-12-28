@@ -9,6 +9,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/dkh/mylca/internal/config"
 	"github.com/dkh/mylca/internal/store"
 )
 
@@ -18,10 +19,10 @@ type Scheduler struct {
 	active  chan struct{} // A sweep and the wake loop share the same owner.
 }
 
-func New(state *store.Store, botLogin string) *Scheduler {
+func New(state *store.Store, cfg config.Config) *Scheduler {
 	return &Scheduler{
 		state:   state,
-		prepare: router{botLogin: botLogin}.prepare,
+		prepare: router{state: state, cfg: cfg}.prepare,
 		active:  make(chan struct{}, 1),
 	}
 }
@@ -125,8 +126,8 @@ func (s *Scheduler) route(ctx context.Context, d store.Delivery, delay time.Dura
 	}
 
 	now := time.Now()
-	var retryAt time.Time
-	if plan.action == waitForFork {
+	retryAt := plan.retryAt
+	if plan.action == retryDelivery && retryAt.IsZero() {
 		retryAt = now.Add(delay)
 	}
 	err = s.state.WithTx(ctx, func(tx *store.Tx) error {
@@ -136,6 +137,13 @@ func (s *Scheduler) route(ctx context.Context, d store.Delivery, delay time.Dura
 		if plan.action != enqueue {
 			return nil
 		}
+		if plan.repoFullName != "" {
+			d.Event.RepoFullName = plan.repoFullName
+		}
+		if plan.baseRef != "" {
+			d.Event.BaseRef = plan.baseRef
+		}
+		d.Event.ForkRepoID = plan.forkRepoID
 		var err error
 		if task.ID == "" {
 			task, err = tx.CreateTask(ctx, d.Event, plan.forkRepoID, plan.defaultModel, now)
@@ -149,5 +157,8 @@ func (s *Scheduler) route(ctx context.Context, d store.Delivery, delay time.Dura
 		_, _, err = tx.QueueTurn(ctx, task.ID, store.TurnRequest{Event: d.Event, Mode: plan.mode}, now)
 		return err
 	})
+	if err == nil && plan.request != nil {
+		return plan.request.send(ctx, s.state, d.Event.DeliveryID, delay)
+	}
 	return retryAt, err
 }
