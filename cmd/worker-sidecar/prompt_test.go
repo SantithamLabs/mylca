@@ -2,12 +2,46 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/dkh/mylca/internal/github"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/dkh/mylca/internal/github"
 )
+
+const testPromptDir = "../../deploy/prompts"
+
+func TestEditablePrompts(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn := dispatch{Mode: "REVIEW", Event: github.Event{PRNumber: 42}}
+	p := turnProgress{Target: &github.TurnContext{HeadSHA: strings.Repeat("a", 40)}, ReviewDiff: "+{{.Commit}}"}
+	p.InputHeadSHA = p.Target.HeadSHA
+	write("shared.md", "Start")
+	write("output.md", "End")
+	if _, err := buildPrompt(root, dir, turn, p); err == nil {
+		t.Fatal("accepted a missing review template")
+	}
+	for _, version := range []string{"first", "edited"} {
+		write("review.md", version+" {{.PRNumber}}\n{{.ReviewDiff}}")
+		got, err := buildPrompt(root, dir, turn, p)
+		if err != nil || got != "Start\n\n"+version+" 42\n+{{.Commit}}\n\nEnd\n" {
+			t.Fatalf("unexpected prompt %q, error %v", got, err)
+		}
+	}
+	for _, invalid := range []string{"  ", "{{", "{{.Typo}}"} {
+		write("review.md", invalid)
+		if _, err := buildPrompt(root, dir, turn, p); err == nil {
+			t.Fatalf("accepted invalid template %q", invalid)
+		}
+	}
+}
 
 func TestCodePrompt(t *testing.T) {
 	root := t.TempDir()
@@ -22,14 +56,17 @@ func TestCodePrompt(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(project, tc.file), []byte("{}"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		prompt, err := buildPrompt(root, turn, p)
+		prompt, err := buildPrompt(root, testPromptDir, turn, p)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{project, p.InputHeadSHA, "issue #7", "change this", "inline", tc.command} {
+		for _, want := range []string{project, p.InputHeadSHA, "#7", "change this", "inline", tc.command} {
 			if !strings.Contains(prompt, want) {
 				t.Fatal(want)
 			}
+		}
+		if strings.Contains(prompt, "#3") != (turn.Event.PRNumber == 3) {
+			t.Fatal("incorrect PR context")
 		}
 		turn.Event.PRNumber = 3
 	}
@@ -47,7 +84,7 @@ func TestFeedbackPrompt(t *testing.T) {
 	p.InputHeadSHA = p.Target.HeadSHA
 	check := func(want ...string) {
 		t.Helper()
-		msg, err := buildPrompt(root, turn, p)
+		msg, err := buildPrompt(root, testPromptDir, turn, p)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -64,12 +101,12 @@ func TestFeedbackPrompt(t *testing.T) {
 	turn.Mode = "REPLY"
 	turn.Event.Comment = &github.Comment{ID: 7, ThreadRootID: 2, MentionsBot: true}
 	p.Target.Inline = []github.Feedback{{ID: 2, Body: "original"}, {ID: 7, Root: 2, Body: "@bot explain"}}
-	check("rooted at comment 2", "original", "@bot explain", "REPLIED")
+	check("original", "@bot explain", "REPLIED")
 	turn.Event.Comment.ThreadRootID = 0
 	p.Target.Conversation = []github.Feedback{{ID: 7, Body: "general question"}}
-	check("PR conversation", "general question", "REPLIED")
+	check("general question", "REPLIED")
 	turn.Mode = "NOTICE"
-	if _, err := buildPrompt(root, turn, p); err == nil {
+	if _, err := buildPrompt(root, testPromptDir, turn, p); err == nil {
 		t.Fatal("NOTICE prompt")
 	}
 }

@@ -40,6 +40,7 @@ type turnProgress struct {
 	gitwork.Pin
 	Target         *github.TurnContext `json:"target,omitempty"`
 	ReviewDiff     string              `json:"review_diff,omitempty"`
+	Prompt         string              `json:"prompt,omitempty"` // Frozen while submission is uncertain.
 	Phase          turnPhase           `json:"phase"`
 	ConversationID string              `json:"conversation_id,omitempty"`
 	RunID          string              `json:"run_id,omitempty"`
@@ -379,6 +380,9 @@ func (s *sidecar) runWorkflow(
 	startedPhase := progress.Phase
 
 	saveProgress := func(p turnProgress) error {
+		if p.Phase != phasePromptSubmitting {
+			p.Prompt = ""
+		}
 		s.mu.Lock()
 		stopping := s.active == run && run.terminating
 		s.mu.Unlock()
@@ -512,7 +516,7 @@ func (s *sidecar) runWorkflow(
 						if checkStopped() || ctx.Err() != nil {
 							return
 						}
-						outcomeBytes, err = marshalFailureResult(turn, resultStatusFailed, "cannot initialize Agent Server or selected model")
+						outcomeBytes, err = marshalFailureResult(turn, resultStatusFailed, "cannot prepare prompt, Agent Server or selected model")
 						if err != nil || writeFileAtomic(outcomePath, outcomeBytes) != nil {
 							return
 						}

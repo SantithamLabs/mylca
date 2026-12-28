@@ -124,6 +124,20 @@ Worker turns require `GITHUB_ORG_ID`, `GITHUB_BOT_LOGIN`, `GITHUB_API_CONNECTOR_
 
 The E07 agent adapter receives the pinned checkout at `/workspace/project`, current GitHub context and review diff. It must commit coding changes on detached HEAD and report JSON with a nonempty `summary` and an `outcome` of `PUSHED`, `NO_CHANGES`, `BLOCKED`, `COMMENT`, `REQUEST_CHANGES` or `REPLIED` as appropriate. Include a short `reason` for `BLOCKED`. Here `PUSHED` requests publication. The sidecar verifies the commit, pushes and confirms the PR before reporting success. The adapter must provide tool exit verification before publication or checkout reuse.
 
+## Edit Worker prompts
+
+Edit the Markdown files in [deploy/prompts](deploy/prompts). The Worker combines [shared.md](deploy/prompts/shared.md), one task file, and [output.md](deploy/prompts/output.md) for each new turn.
+
+| Task file | What it controls |
+| --- | --- |
+| [code.md](deploy/prompts/code.md) | Issue implementation and follow-up changes on bot PRs |
+| [review.md](deploy/prompts/review.md) | Formal PR reviews and the merge-base diff |
+| [reply.md](deploy/prompts/reply.md) | Replies in the PR conversation or an inline thread |
+
+The files use Go text templates. Keep placeholders such as `{{.Commit}}`, `{{.ReviewDiff}}` and `{{.GitHubContext}}` where you want the Worker to insert live data. Keep the JSON fields and outcome names compatible with the sidecar's validation.
+
+Deploy these files alongside the model catalog. The default directory is `deploy/prompts` relative to the Worker's launch directory. Set `MYLCA_PROMPTS` to use another directory outside the project checkout. Edits on the Worker apply to the next turn without a rebuild or restart. Retries reuse the original prompt.
+
 ## Worker Agent Server development
 
 Devenv supplies Python 3.13 and uv. The project locks Agent Server, SDK and tools together in `uv.lock`. To install the local runtime and check conversation persistence on loopback, run

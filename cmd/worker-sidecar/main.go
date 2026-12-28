@@ -36,7 +36,11 @@ func main() {
 	}
 	gateway := connectors.Gateway{}
 	runtime := openhands.NewServer(openhands.New(cfg.WorkspaceDir))
-	agent := &workerAgent{server: runtime, catalog: catalog, gateway: gateway, root: cfg.WorkspaceDir}
+	promptDir := os.Getenv("MYLCA_PROMPTS")
+	if promptDir == "" {
+		promptDir = "deploy/prompts"
+	}
+	agent := &workerAgent{server: runtime, catalog: catalog, gateway: gateway, root: cfg.WorkspaceDir, promptDir: promptDir}
 	sc, err := newSidecar(sidecarOptions{
 		Config:      cfg,
 		Gateway:     gateway,
