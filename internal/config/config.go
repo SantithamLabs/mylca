@@ -32,6 +32,11 @@ type Config struct {
 	FlyBillingURL   string
 	FlyBillingToken string
 
+	SpritesAPIToken            string
+	OrchestratorSpriteName     string
+	WorkerTemplateName         string
+	WorkerTemplateCheckpointID string
+
 	IdleTimeoutMS         int64
 	LeaseTTL              time.Duration
 	LeaseRenewEvery       time.Duration
@@ -187,6 +192,14 @@ func load(lookupEnv func(string) (string, bool)) (Config, error) {
 	}
 	billingToken, _ := lookupEnv("FLY_BILLING_TOKEN")
 	cfg.FlyBillingToken = strings.TrimSpace(billingToken)
+	spritesToken, _ := lookupEnv("SPRITES_API_TOKEN")
+	cfg.SpritesAPIToken = strings.TrimSpace(spritesToken)
+	orchSprite, _ := lookupEnv("ORCHESTRATOR_SPRITE_NAME")
+	cfg.OrchestratorSpriteName = strings.TrimSpace(orchSprite)
+	tmplSprite, _ := lookupEnv("WORKER_TEMPLATE_NAME")
+	cfg.WorkerTemplateName = strings.TrimSpace(tmplSprite)
+	tmplCkpt, _ := lookupEnv("WORKER_TEMPLATE_CHECKPOINT_ID")
+	cfg.WorkerTemplateCheckpointID = strings.TrimSpace(tmplCkpt)
 	if model, ok := lookupEnv("DEFAULT_MODEL"); ok {
 		if strings.TrimSpace(model) == "" {
 			return Config{}, errors.New("DEFAULT_MODEL must be a model alias")
