@@ -47,6 +47,14 @@ type Options struct {
 	Logger *log.Logger
 	// CSRFToken optionally overrides the generated per-process CSRF token (for tests).
 	CSRFToken string
+	// CredentialDetector overrides local flyctl/env token detection (for tests).
+	CredentialDetector CredentialDetector
+	// FlyGraphQLURL overrides the Fly.io GraphQL API endpoint (for tests).
+	FlyGraphQLURL string
+	// SpritesBaseURL overrides the Sprites control-plane base URL (for tests).
+	SpritesBaseURL string
+	// HTTPClient overrides the outbound HTTP client used for Fly/Sprites API calls.
+	HTTPClient *http.Client
 	// RegisterRoutes allows higher-level installer features to register additional
 	// routes on the server's mux before middleware is applied.
 	RegisterRoutes func(mux *http.ServeMux, s *Server)
@@ -195,6 +203,7 @@ type Server struct {
 	tmpl      *template.Template
 	staticFS  fs.FS
 	lifecycle *Lifecycle
+	auth      *authSession
 
 	mu         sync.RWMutex
 	port       int
@@ -235,6 +244,7 @@ func NewServer(opts Options) (*Server, error) {
 		tmpl:      tmpl,
 		staticFS:  staticFS,
 		lifecycle: &Lifecycle{},
+		auth:      newAuthSession(opts),
 		port:      opts.Port,
 	}
 
@@ -243,6 +253,9 @@ func NewServer(opts Options) (*Server, error) {
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /api/status", s.handleStatus)
+	mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
+	mux.HandleFunc("POST /api/auth/token", s.handleAuthToken)
+	mux.HandleFunc("POST /api/auth/check-org", s.handleAuthCheckOrg)
 	if opts.RegisterRoutes != nil {
 		opts.RegisterRoutes(mux, s)
 	}
