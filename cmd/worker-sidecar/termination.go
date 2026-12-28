@@ -128,8 +128,10 @@ type activeRun struct {
 
 type realSidecarClock struct{}
 
-func (realSidecarClock) Now() time.Time                 { return time.Now() }
-func (realSidecarClock) NewTimer(d time.Duration) lease.Timer { return realSidecarTimer{time.NewTimer(d)} }
+func (realSidecarClock) Now() time.Time { return time.Now() }
+func (realSidecarClock) NewTimer(d time.Duration) lease.Timer {
+	return realSidecarTimer{time.NewTimer(d)}
+}
 
 type realSidecarTimer struct{ *time.Timer }
 
@@ -139,8 +141,10 @@ type customNowClock struct {
 	now func() time.Time
 }
 
-func (c customNowClock) Now() time.Time                 { return c.now() }
-func (c customNowClock) NewTimer(d time.Duration) lease.Timer { return realSidecarTimer{time.NewTimer(d)} }
+func (c customNowClock) Now() time.Time { return c.now() }
+func (c customNowClock) NewTimer(d time.Duration) lease.Timer {
+	return realSidecarTimer{time.NewTimer(d)}
+}
 
 func (s *sidecar) restartMarkerPath() string {
 	return filepath.Join(s.workspaceDir, contextDirName, serverRestartFileName)
@@ -433,7 +437,7 @@ func (s *sidecar) confirmTermination(ctx context.Context, run *activeRun, progre
 			errMsg = "turn deadline exceeded after agent server shutdown"
 		}
 	}
-	outcomeBytes, err := marshalFailureResult(run.turn, status, errMsg)
+	outcomeBytes, err := failedExecution(run.turn, status, errMsg, progress)
 	var published []byte
 	var ok bool
 	if err == nil {

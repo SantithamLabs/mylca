@@ -70,11 +70,23 @@ func (p githubPublisher) plan(ctx context.Context, turn dispatch, progress turnP
 			return plan, github.Denied("unsafe summary")
 		}
 	}
+	repair := len(turn.Event.CIFailures) > 0
+	if repair && (a.Outcome == "NO_CHANGES" || a.Outcome == "PUSHED" && len(a.Checks) == 0) {
+		a.Outcome = "BLOCKED"
+		a.Reason = "CI repair produced no tested commit"
+		a.Summary = a.Reason + ". " + a.Summary
+	}
 	plan.SelectedModel = progress.SelectedModel
 	plan.Publication = github.Publication{TurnID: turn.TurnID, Outcome: a.Outcome, Summary: a.Summary}
 	switch turn.Mode + "/" + a.Outcome {
 	case "CODE/PUSHED":
 		plan.Commit, err = repo.Candidate(ctx, progress.InputHeadSHA)
+		if repair && errors.Is(err, gitwork.ErrStale) {
+			plan.Outcome = "BLOCKED"
+			plan.Reason = "CI repair produced no publishable commit"
+			plan.Summary = plan.Reason
+			break
+		}
 		if err != nil {
 			return plan, err
 		}
@@ -93,7 +105,7 @@ func (p githubPublisher) plan(ctx context.Context, turn dispatch, progress turnP
 }
 
 func (plan publication) result(turn dispatch, id int64) (json.RawMessage, error) {
-	res := turnResult{SelectedModel: plan.SelectedModel, TurnID: turn.TurnID, Mode: turn.Mode, Status: resultStatusCompleted, Outcome: plan.Outcome, PRNumber: turn.Event.PRNumber, Reason: plan.Reason}
+	res := turnResult{CIRepairRan: len(turn.Event.CIFailures) > 0, SelectedModel: plan.SelectedModel, TurnID: turn.TurnID, Mode: turn.Mode, Status: resultStatusCompleted, Outcome: plan.Outcome, PRNumber: turn.Event.PRNumber, Reason: plan.Reason}
 	switch plan.Outcome {
 	case "COMMENT", "REQUEST_CHANGES":
 		res.ReviewID = id
@@ -110,7 +122,7 @@ func (p githubPublisher) Publish(ctx context.Context, turn dispatch, a *github.W
 	raw, err := p.publish(ctx, turn, a, progress)
 	var denied github.Denied
 	if errors.As(err, &denied) || errors.Is(err, gitwork.ErrStale) {
-		return marshalFailureResult(turn, resultStatusFailed, "invalid output or GitHub target changed")
+		return failedExecution(turn, resultStatusFailed, "invalid output or GitHub target changed", progress)
 	}
 	return raw, err
 }

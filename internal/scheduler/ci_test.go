@@ -8,6 +8,7 @@ import (
 
 	"github.com/dkh/mylca/internal/connectors"
 	"github.com/dkh/mylca/internal/github"
+	"github.com/dkh/mylca/internal/store"
 	"github.com/dkh/mylca/internal/testgithub"
 )
 
@@ -118,4 +119,42 @@ func TestRepairPerHead(t *testing.T) {
 	}
 	exec("UPDATE tasks SET last_pushed_sha='c',ci_fix_attempts=3")
 	drain("c", 2, test)
+}
+
+func TestRepairResultAccounting(t *testing.T) {
+	ctx := t.Context()
+	h := newE2EHarness(t, time.Now())
+	task := h.CreateIssueTask(12, 44, "org/current", "trunk", 1)
+	db, err := sql.Open("sqlite", h.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("UPDATE tasks SET pr_number=7,last_pushed_sha='published',state='ACTIVE',sprite_name='wk-1'"); err != nil {
+		t.Fatal(err)
+	}
+	for _, outcome := range []string{"SKIPPED", "BLOCKED", "PUSHED"} {
+		id := h.QueueCodeTurn(task, "ci:"+outcome, h.Now())
+		if _, err := h.store.ClaimNextTurn(ctx, 2, h.Now()); err != nil {
+			t.Fatal(err)
+		}
+		out := store.TurnOutcome{TurnID: id, Mode: "CODE", Status: "COMPLETED", Outcome: outcome, CIRepairRan: outcome != "SKIPPED", PRNumber: 7}
+		if outcome == "PUSHED" {
+			out.PushedSHA = "next"
+		}
+		for _, want := range []bool{true, false} {
+			if applied, err := h.store.CommitTurnResult(ctx, id, "wk-1", out, h.Now()); err != nil || applied != want {
+				t.Fatal(outcome, applied, err)
+			}
+		}
+	}
+	h.RestartStore()
+	got, err := h.store.TaskByID(ctx, task.ID)
+	if err != nil || got.LastPushedSHA != "next" {
+		t.Fatal(got, err)
+	}
+	n, _, err := h.store.TaskCIState(ctx, task.ID)
+	if err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
 }

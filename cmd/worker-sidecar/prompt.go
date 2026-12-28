@@ -34,6 +34,7 @@ func toolchain(project string) (string, error) {
 type promptData struct {
 	Project, Commit, Deadline, Toolchain string
 	IssueNumber, PRNumber                int
+	Repair                               bool
 	ReviewDiff                           string
 	Comment                              github.Feedback
 	GitHubContext                        string
@@ -57,6 +58,12 @@ func buildPrompt(root, dir string, turn dispatch, p turnProgress) (string, error
 	switch turn.Mode {
 	case "CODE":
 		modeFile = "code.md"
+		if len(e.CIFailures) > 0 {
+			if e.WorkflowRun == nil || e.WorkflowRun.HeadSHA != p.InputHeadSHA || p.Target.Repair == nil || len(p.Target.Repair.Jobs) == 0 {
+				return "", errors.New("missing verified repair context")
+			}
+			data.Repair = true
+		}
 	case "REVIEW":
 		if e.PRNumber <= 0 || p.Target.HeadSHA != p.InputHeadSHA {
 			return "", errors.New("missing review target")

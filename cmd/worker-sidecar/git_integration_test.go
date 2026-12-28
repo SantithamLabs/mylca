@@ -23,6 +23,7 @@ import (
 	"github.com/dkh/mylca/internal/gitwork"
 	"github.com/dkh/mylca/internal/lease"
 	"github.com/dkh/mylca/internal/testgit"
+	"github.com/dkh/mylca/internal/testgithub"
 )
 
 // Only this gateway knows the simulated upstream credentials. The guest
@@ -124,6 +125,24 @@ func (f *workerFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	visibility := "private"
 	if f.public {
 		visibility = "public"
+	}
+	switch path {
+	case "graphql":
+		reply := testgithub.Checks(f.head(), "", testgithub.JobCheck("build", "FAILURE", true, 31))
+		fmt.Fprint(rr, strings.NewReplacer("helper", "bot", "issue-1", "issue-7", "current", "renamed", "trunk", "main", `"databaseId":12`, `"databaseId":1`, `"databaseId":44`, `"databaseId":2`).Replace(reply))
+		return rr.Result(), nil
+	case "rules/branches/main":
+		fmt.Fprint(rr, testgithub.BuildRule)
+		return rr.Result(), nil
+	case "actions/runs/20":
+		fmt.Fprintf(rr, `{"id":20,"run_attempt":1,"repository":{"id":1},"head_repository":{"id":2},"head_sha":%q,"head_branch":"mylca/issue-7","event":"pull_request","status":"completed"}`, f.head())
+		return rr.Result(), nil
+	case "actions/runs/20/attempts/1/jobs":
+		fmt.Fprintf(rr, `{"jobs":[{"name":"build","id":31,"run_id":20,"run_attempt":1,"head_sha":%q,"status":"completed","conclusion":"failure","steps":[{"number":2,"conclusion":"failure"}]}]}`, f.head())
+		return rr.Result(), nil
+	case "actions/jobs/31/steps/2/logs":
+		fmt.Fprint(rr, "failed assertion\nTOKEN=sensitive")
+		return rr.Result(), nil
 	}
 	if r.Method != "GET" {
 		raw, err := io.ReadAll(r.Body)
@@ -315,7 +334,16 @@ func (f *workerFixture) run(id, mode, outcome string, e github.Event, change fun
 		change()
 	}
 	progress.Phase = phasePublishing
-	progress.AgentOutput, _ = json.Marshal(proposal{Outcome: outcome, Summary: "finished", Reason: "blocked"})
+	answer := proposal{Outcome: outcome, Summary: "finished", Reason: "blocked"}
+	if len(e.CIFailures) > 0 {
+		prompt, err := buildPrompt(f.root, "../../deploy/prompts", turn, progress)
+		if err != nil || !strings.Contains(prompt, "failed assertion") || strings.Contains(prompt, "sensitive") || !strings.Contains(prompt, "Repair the required CI") {
+			t.Fatalf("invalid repair prompt: %v", err)
+		}
+		passed := true
+		answer.Checks = []checkResult{{Command: "go test ./...", Passed: &passed}}
+	}
+	progress.AgentOutput, _ = json.Marshal(answer)
 	dir := filepath.Join(f.root, turnsDirName, id)
 	path := filepath.Join(dir, progressFileName)
 	if err := writeProgress(path, progress); err != nil {
@@ -482,5 +510,22 @@ func TestWorkerRejectedCreation(t *testing.T) {
 		t.Fatal("gateway allowed a third owner")
 	} else {
 		f.clean([]byte(err.Error()))
+	}
+}
+
+func TestWorkerGitRepair(t *testing.T) {
+	f := newWorkerFixture(t)
+	f.prBody = "initial"
+	e := github.Event{EventType: "workflow_run", Action: "completed", ForkRepoID: 2, IssueNumber: 7, PRNumber: 9,
+		WorkflowRun: &github.WorkflowRun{HeadRepoID: 2, HeadSHA: f.head(), HeadBranch: "mylca/issue-7"},
+		CIFailures:  []github.CIFailure{{Check: github.Check{Name: "build", AppID: 15368}, RunID: 20, JobID: 31}}}
+	res := f.run("repair", "CODE", "PUSHED", e, nil)
+	if !res.CIRepairRan || res.PRNumber != 9 || res.PushedSHA != f.head() || res.PushedSHA == e.WorkflowRun.HeadSHA {
+		t.Fatal(res)
+	}
+	e.WorkflowRun.HeadSHA = res.PushedSHA
+	blocked := f.run("no-fix", "CODE", "NO_CHANGES", e, nil)
+	if !blocked.CIRepairRan || blocked.Outcome != "BLOCKED" || blocked.CommentID == 0 || f.pushes.Load() != 1 {
+		t.Fatal(blocked)
 	}
 }

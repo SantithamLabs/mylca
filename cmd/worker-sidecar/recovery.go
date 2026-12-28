@@ -813,7 +813,7 @@ func (s *sidecar) runWorkflow(
 				case PublishConfirmed:
 					validated, valErr := validateAndMarshalResult(turn, rec.Outcome)
 					if valErr != nil {
-						validated, valErr = marshalFailureResult(turn, resultStatusFailed, "invalid turn outcome")
+						validated, valErr = failedExecution(turn, resultStatusFailed, "invalid turn outcome", progress)
 						if valErr != nil {
 							return
 						}
@@ -863,7 +863,7 @@ func (s *sidecar) runWorkflow(
 
 			validated, valErr := validateAndMarshalResult(turn, out)
 			if valErr != nil {
-				validated, valErr = marshalFailureResult(turn, resultStatusFailed, "invalid turn outcome")
+				validated, valErr = failedExecution(turn, resultStatusFailed, "invalid turn outcome", progress)
 				if valErr != nil {
 					return
 				}

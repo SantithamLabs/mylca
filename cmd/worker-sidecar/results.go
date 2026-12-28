@@ -231,11 +231,18 @@ func validateCompactText(field, value string, required bool) error {
 }
 
 func marshalFailureResult(turn dispatch, status, errMsg string) ([]byte, error) {
+	return failedExecution(turn, status, errMsg, turnProgress{})
+}
+
+// Only a confirmed prompt or its publication is evidence of an attempt.
+// Preparation failures and ambiguous submissions leave the budget alone.
+func failedExecution(turn dispatch, status, errMsg string, p turnProgress) ([]byte, error) {
 	res := turnResult{
-		TurnID: turn.TurnID,
-		Mode:   turn.Mode,
-		Status: status,
-		Error:  errMsg,
+		CIRepairRan: len(turn.Event.CIFailures) > 0 && (p.Phase == phasePromptRunning || p.Phase == phasePublishing),
+		TurnID:      turn.TurnID,
+		Mode:        turn.Mode,
+		Status:      status,
+		Error:       errMsg,
 	}
 	if err := validateTurnResult(turn, res); err != nil {
 		return nil, err

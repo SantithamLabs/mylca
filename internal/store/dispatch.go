@@ -61,7 +61,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, turnID, expectedSpriteName 
 		ev := ct.Turn.Event
 		ev.RepoID = ct.Task.RepoID
 		ev.RepoFullName = ct.Task.RepoFullName
-		if ct.Task.BaseRef != "" {
+		if ct.Task.BaseRef != "" && len(ev.CIFailures) == 0 {
 			ev.BaseRef = ct.Task.BaseRef
 		}
 		switch ct.Turn.Mode {
