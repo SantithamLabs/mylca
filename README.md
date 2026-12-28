@@ -43,7 +43,21 @@ Inspect `inbox.routing_json` for the destination, request phase and reason for a
 
 On a tracked PR, mention the bot in the conversation to queue `CODE` on a bot PR or `REPLY` on a human PR. Include `/model <alias>` to forward a model request for Worker authorization. On human PRs, inline mentions queue `REPLY` only in an existing review thread. Comments never create tasks or authorize formal reviews.
 
-On bot PRs, a commented or changes-requested review and its inline comments share one `CODE` turn without requiring a mention. The first delivery starts `REVIEW_COALESCE_WINDOW` (5 seconds by default). Later feedback can add comment IDs while the turn is queued, without delaying it. An approval alone queues nothing. Inline comments without a review ID each queue an immediate turn. Workflow completions remain pending for CI reconciliation.
+On bot PRs, a commented or changes-requested review and its inline comments share one `CODE` turn without requiring a mention. The first delivery starts `REVIEW_COALESCE_WINDOW` (5 seconds by default). Later feedback can add comment IDs while the turn is queued, without delaying it. An approval alone queues nothing. Inline comments without a review ID each queue an immediate turn.
+
+## Verify automatic CI repair
+
+For a bot PR, the scheduler checks the confirmed head after publication, on matching upstream `pull_request` workflow completions and during `--sweep-once`. Allow both roles to use the GitHub OAuth Connector for `POST /graphql`, branch rules and Actions run and job reads. The Worker also reads failed step logs. Unverifiable requirements leave the delivery pending with a reason in `inbox.routing_json`.
+
+A failed required Actions job can queue one repair per head. The Worker checks for reruns before invoking the agent and includes up to 250 redacted log lines. At `MAX_CI_FIX_ATTEMPTS` the Worker posts one pause comment without invoking the agent. New human instructions or a complete passing set of required checks reset the budget.
+
+Run the local scenario with simulated Actions, billing and Worker responses using
+
+```sh
+go test -v ./internal/scheduler -run '^TestE2ECIRepairAcrossReplacement$'
+```
+
+The scenario covers a completion before PR linkage, duplicate and late events, changed requirements, a router restart, a replacement Worker, the pause limit and a passing rerun. Run `go test ./...` for the complete local suite, including Git publication and recovery after a lost comment response.
 
 ## Verify webhook recovery and latency
 
