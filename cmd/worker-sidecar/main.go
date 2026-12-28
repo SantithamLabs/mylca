@@ -28,6 +28,7 @@ func main() {
 		Config:      cfg,
 		Gateway:     connectors.Gateway{},
 		Leases:      leases,
+		Deliverer:   newCallbackDeliverer(cfg.CallbackURL, nil, nil, nil),
 		Interrupter: newOpenHandsInterrupter(defaultAgentServerURL, nil),
 	})
 	if err != nil {

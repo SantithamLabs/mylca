@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -16,6 +17,7 @@ const (
 	DefaultLeaseTTL             = 10 * time.Minute
 	DefaultLeaseRenewEvery      = 3 * time.Minute
 	DefaultWorkspaceDir         = "/workspace"
+	DefaultCallbackURL          = "http://orchestrator.sprite.internal:8081"
 )
 
 type Config struct {
@@ -47,6 +49,7 @@ type Worker struct {
 	GitHubAPIConnectorID string
 	GitHubGitConnectorID string
 	WorkspaceDir         string
+	CallbackURL          string
 	LeaseTTL             time.Duration
 	LeaseRenewEvery      time.Duration
 }
@@ -68,6 +71,7 @@ func loadWorker(lookupEnv func(string) (string, bool)) (Worker, error) {
 		GitHubAPIConnectorID: strings.TrimSpace(apiID),
 		GitHubGitConnectorID: strings.TrimSpace(gitID),
 		WorkspaceDir:         DefaultWorkspaceDir,
+		CallbackURL:          DefaultCallbackURL,
 		LeaseTTL:             DefaultLeaseTTL,
 		LeaseRenewEvery:      DefaultLeaseRenewEvery,
 	}
@@ -76,6 +80,13 @@ func loadWorker(lookupEnv func(string) (string, bool)) (Worker, error) {
 			return Worker{}, errors.New("WORKSPACE_DIR must be a directory path")
 		}
 		cfg.WorkspaceDir = path
+	}
+	if rawCallback, ok := lookupEnv("CALLBACK_URL"); ok {
+		u, err := url.Parse(strings.TrimSpace(rawCallback))
+		if err != nil || u.Scheme != "http" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return Worker{}, errors.New("CALLBACK_URL must be an http URL without credentials or query")
+		}
+		cfg.CallbackURL = strings.TrimRight(strings.TrimSpace(rawCallback), "/")
 	}
 	// Discovery only requires the bot login. VerifyUpstream fails closed
 	// without the organization ID.

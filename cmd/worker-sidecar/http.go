@@ -14,14 +14,6 @@ func (s *sidecar) Handler() http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	// These lookups are local even when discovery is down.
-	unknownTurn := func(w http.ResponseWriter, r *http.Request) {
-		if !validTurnID(r.PathValue("turn_id")) {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		http.Error(w, "turn not found", http.StatusNotFound)
-	}
 	mux.HandleFunc("GET "+turnsPath+"/{turn_id}/result", func(w http.ResponseWriter, r *http.Request) {
 		turnID := r.PathValue("turn_id")
 		if !validTurnID(turnID) {
@@ -40,7 +32,19 @@ func (s *sidecar) Handler() http.Handler {
 			http.Error(w, out.errMsg, out.status)
 		}
 	})
-	mux.HandleFunc("DELETE "+turnsPath+"/{turn_id}", unknownTurn)
+	mux.HandleFunc("DELETE "+turnsPath+"/{turn_id}", func(w http.ResponseWriter, r *http.Request) {
+		turnID := r.PathValue("turn_id")
+		if !validTurnID(turnID) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		out := s.acknowledgeTurn(turnID)
+		if out.status == http.StatusNoContent {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.Error(w, out.errMsg, out.status)
+	})
 	mux.HandleFunc("POST "+turnsPath+"/{turn_id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		turnID := r.PathValue("turn_id")
 		if !validTurnID(turnID) {

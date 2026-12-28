@@ -78,6 +78,7 @@ type sidecarOptions struct {
 	Processes         ProcessManager
 	AgentServer       AgentServerController
 	ReconcileInterval time.Duration
+	AckGracePeriod    time.Duration
 }
 
 type sidecar struct {
@@ -97,11 +98,13 @@ type sidecar struct {
 	processes         ProcessManager
 	agentServer       AgentServerController
 	reconcileInterval time.Duration
+	ackGracePeriod    time.Duration
 
 	submitMu sync.Mutex // serializes POST /internal/v1/turns and cancel lookups
 
-	mu     sync.Mutex
-	active *activeRun
+	mu         sync.Mutex
+	active     *activeRun
+	graceHolds map[string]*graceHold
 
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
@@ -146,6 +149,10 @@ func newSidecar(opts sidecarOptions) (*sidecar, error) {
 	if reconcileInterval <= 0 {
 		reconcileInterval = defaultReconcileRetryInterval
 	}
+	ackGracePeriod := opts.AckGracePeriod
+	if ackGracePeriod <= 0 {
+		ackGracePeriod = defaultAckGracePeriod
+	}
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &sidecar{
 		cfg:               opts.Config,
@@ -164,6 +171,8 @@ func newSidecar(opts sidecarOptions) (*sidecar, error) {
 		processes:         opts.Processes,
 		agentServer:       opts.AgentServer,
 		reconcileInterval: reconcileInterval,
+		ackGracePeriod:    ackGracePeriod,
+		graceHolds:        make(map[string]*graceHold),
 		baseCtx:           baseCtx,
 		baseCancel:        baseCancel,
 	}, nil

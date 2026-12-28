@@ -225,13 +225,13 @@ func (s *sidecar) Recover(ctx context.Context) error {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			defer func() {
-				if handle != nil {
-					_ = handle.Release(context.Background())
-				}
-				s.clearActiveRun(run)
-			}()
-			s.deliverDurableOutcome(s.baseCtx, p.turn, p.dir, p.outcomeBytes)
+			published, ok := s.publishDurableResult(p.turn, p.dir, p.outcomeBytes)
+			if ok {
+				s.startCompletionGrace(p.turn.TurnID, handle, published)
+			} else if handle != nil {
+				_ = handle.Release(context.Background())
+			}
+			s.clearActiveRun(run)
 		}()
 		return nil
 	}
@@ -803,7 +803,8 @@ func (s *sidecar) runWorkflow(
 		}
 	}
 
-	// Step 3: Outcome is durable -> atomically publish result.json and deliver.
+	// Step 3: Outcome is durable -> atomically publish result.json, hand off
+	// lease to the 2-minute acknowledgement grace window, and notify orchestrator.
 	if progress.Phase == phaseOutcomeStored {
 		if len(outcomeBytes) == 0 {
 			var exists bool
@@ -813,7 +814,10 @@ func (s *sidecar) runWorkflow(
 				return
 			}
 		}
-		s.deliverDurableOutcome(s.baseCtx, turn, dir, outcomeBytes)
+		if published, ok := s.publishDurableResult(turn, dir, outcomeBytes); ok {
+			releaseAtEnd = false
+			s.startCompletionGrace(turn.TurnID, handle, published)
+		}
 	}
 }
 
@@ -834,25 +838,23 @@ func (s *sidecar) finishRequestedStop(run *activeRun) {
 	s.confirmTermination(s.baseCtx, run, p, reason)
 }
 
-func (s *sidecar) deliverDurableOutcome(ctx context.Context, turn dispatch, dir string, outcomeBytes []byte) {
+func (s *sidecar) publishDurableResult(turn dispatch, dir string, outcomeBytes []byte) ([]byte, bool) {
 	resultPath := filepath.Join(dir, resultFileName)
 	existing, exists, err := readOptionalFile(resultPath)
 	if err != nil {
-		return
+		return nil, false
 	}
 	if !exists {
 		validated, err := validateAndMarshalResult(turn, outcomeBytes)
 		if err != nil {
-			return
+			return nil, false
 		}
 		if err := writeFileAtomic(resultPath, validated); err != nil {
-			return
+			return nil, false
 		}
 		existing = validated
 	}
-	if s.deliverer != nil && ctx.Err() == nil {
-		_ = s.deliverer.Deliver(ctx, turn.TurnID, existing)
-	}
+	return existing, true
 }
 
 func (s *sidecar) waitRetry(ctx context.Context) bool {

@@ -167,6 +167,7 @@ func TestLoadWorker(t *testing.T) {
 	wantMinimal := Worker{
 		GitHubBotLogin:  "Team-Agent7",
 		WorkspaceDir:    DefaultWorkspaceDir,
+		CallbackURL:     DefaultCallbackURL,
 		LeaseTTL:        DefaultLeaseTTL,
 		LeaseRenewEvery: DefaultLeaseRenewEvery,
 	}
@@ -180,6 +181,7 @@ func TestLoadWorker(t *testing.T) {
 		"GITHUB_API_CONNECTOR_ID": " oauth-bot ",
 		"GITHUB_GIT_CONNECTOR_ID": "\tgit-bot\n",
 		"WORKSPACE_DIR":           "/tmp/worker-workspace",
+		"CALLBACK_URL":            "http://127.0.0.1:8081/",
 		"LEASE_TTL":               "5m",
 		"LEASE_RENEW_EVERY":       "1m",
 	}))
@@ -192,6 +194,7 @@ func TestLoadWorker(t *testing.T) {
 		GitHubAPIConnectorID: "oauth-bot",
 		GitHubGitConnectorID: "git-bot",
 		WorkspaceDir:         "/tmp/worker-workspace",
+		CallbackURL:          "http://127.0.0.1:8081",
 		LeaseTTL:             5 * time.Minute,
 		LeaseRenewEvery:      1 * time.Minute,
 	}
@@ -210,6 +213,7 @@ func TestLoadWorker(t *testing.T) {
 		{name: "zero org ID", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "GITHUB_ORG_ID": "0"}, want: "GITHUB_ORG_ID must be a positive decimal integer"},
 		{name: "malformed org ID", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "GITHUB_ORG_ID": "org"}, want: "GITHUB_ORG_ID must be a positive decimal integer"},
 		{name: "blank workspace dir", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "WORKSPACE_DIR": " "}, want: "WORKSPACE_DIR must be a directory path"},
+		{name: "invalid callback URL", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "CALLBACK_URL": "https://user:pass@example.com:8081"}, want: "CALLBACK_URL must be an http URL without credentials or query"},
 		{name: "negative lease TTL", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "LEASE_TTL": "-1m"}, want: "LEASE_TTL must be a positive Go duration"},
 		{name: "zero renew interval", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "LEASE_RENEW_EVERY": "0s"}, want: "LEASE_RENEW_EVERY must be a positive Go duration"},
 		{name: "renew at expiry", env: map[string]string{"GITHUB_BOT_LOGIN": "codehelper", "LEASE_RENEW_EVERY": "10m"}, want: "LEASE_RENEW_EVERY must be shorter than LEASE_TTL"},

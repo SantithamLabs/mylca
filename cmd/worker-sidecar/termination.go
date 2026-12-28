@@ -434,14 +434,22 @@ func (s *sidecar) confirmTermination(ctx context.Context, run *activeRun, progre
 		}
 	}
 	outcomeBytes, err := marshalFailureResult(run.turn, status, errMsg)
+	var published []byte
+	var ok bool
 	if err == nil {
 		if writeFileAtomic(filepath.Join(run.dir, outcomeFileName), outcomeBytes) == nil {
-			s.deliverDurableOutcome(ctx, run.turn, run.dir, outcomeBytes)
+			published, ok = s.publishDurableResult(run.turn, run.dir, outcomeBytes)
 		}
 	}
 
+	// Preserve E04-05: release a cancelled or expired turn's lease immediately
+	// upon confirmed termination (no 2-minute renewal grace period).
 	if run.lease != nil {
 		_ = run.lease.Release(context.Background())
 	}
 	s.clearActiveRun(run)
+
+	if ok {
+		s.notifyWithoutLease(run.turn.TurnID, published)
+	}
 }
