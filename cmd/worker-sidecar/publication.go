@@ -27,7 +27,8 @@ type proposal struct {
 }
 
 type publication struct {
-	SelectedModel string
+	NoticeUpstream *github.Repository `json:",omitempty"`
+	SelectedModel  string
 	github.Publication
 	Reason                               string
 	Oversized, Pushed, Sent, MissingOnce bool
@@ -128,6 +129,9 @@ func (p githubPublisher) Publish(ctx context.Context, turn dispatch, a *github.W
 }
 
 func (p githubPublisher) publish(ctx context.Context, turn dispatch, a *github.WorkerAccess, progress turnProgress) (json.RawMessage, error) {
+	if turn.Mode == "NOTICE" {
+		return p.notice(ctx, turn, a.API)
+	}
 	if progress.Target == nil || !commitSHAPattern.MatchString(progress.InputHeadSHA) {
 		return nil, github.Denied("missing input")
 	}
@@ -242,7 +246,13 @@ func (p githubPublisher) Reconcile(ctx context.Context, turn dispatch, a *github
 		return missing, nil
 	}
 	var plan publication
-	if json.Unmarshal(raw, &plan) != nil || plan.TurnID != turn.TurnID || progress.Target == nil {
+	if json.Unmarshal(raw, &plan) != nil || plan.TurnID != turn.TurnID {
+		return pending, errors.New("invalid publication journal")
+	}
+	if turn.Mode == "NOTICE" && plan.NoticeUpstream != nil {
+		progress.Target = &github.TurnContext{Upstream: *plan.NoticeUpstream}
+	}
+	if progress.Target == nil {
 		return pending, errors.New("invalid publication journal")
 	}
 	if !plan.Sent {
@@ -265,4 +275,28 @@ func (p githubPublisher) Reconcile(ctx context.Context, turn dispatch, a *github
 	plan.Sent = false
 	plan.MissingOnce = false
 	return missing, p.save(plan)
+}
+
+// notice needs only OAuth. Persist the verified repository before the write
+// so a lost response can be reconciled even after the PR closes.
+func (p githubPublisher) notice(ctx context.Context, turn dispatch, api *github.API) (json.RawMessage, error) {
+	t, err := api.LoadTurn(ctx, "NOTICE", turn.Event)
+	var denied github.Denied
+	if errors.As(err, &denied) {
+		return json.Marshal(turnResult{TurnID: turn.TurnID, Mode: "NOTICE", Status: resultStatusCompleted, Outcome: "SKIPPED", PRNumber: turn.Event.PRNumber})
+	}
+	if err != nil {
+		return nil, err
+	}
+	plan := publication{NoticeUpstream: &t.Upstream, Sent: true, Publication: github.Publication{
+		TurnID: turn.TurnID, Outcome: "NOTIFIED", Summary: "I paused automatic CI repairs because this PR reached its attempt limit. Give me a new instruction or let all required checks pass to resume automatic repairs.",
+	}}
+	if err := p.save(plan); err != nil {
+		return nil, err
+	}
+	id, err := api.Write(ctx, t, turn.Event, plan.Publication)
+	if err != nil {
+		return nil, err
+	}
+	return plan.result(turn, id)
 }

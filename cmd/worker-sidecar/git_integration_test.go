@@ -529,3 +529,32 @@ func TestWorkerGitRepair(t *testing.T) {
 		t.Fatal(blocked)
 	}
 }
+
+func TestWorkerPauseNotice(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		f := newWorkerFixture(t)
+		f.closed = closed
+		turn := dispatch{TurnID: "notice", Mode: "NOTICE", DeadlineAt: time.Now().Add(time.Minute), Event: github.Event{
+			DeliveryID: "pause", EventType: "ci", Action: "paused", RepoID: 1, RepoFullName: "org/renamed", IssueNumber: 7,
+			PRNumber: 9, BaseRef: "main", ForkRepoID: 2,
+		}}
+		raw, err := canonicalDispatchBytes(turn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeFileAtomic(filepath.Join(f.root, turnsDirName, turn.TurnID, dispatchFileName), raw); err != nil {
+			t.Fatal(err)
+		}
+		var res turnResult
+		if err := json.Unmarshal(f.restart(turn), &res); err != nil {
+			t.Fatal(err)
+		}
+		if closed {
+			if res.Outcome != "SKIPPED" || f.writes != 0 {
+				t.Fatal(res)
+			}
+		} else if res.Outcome != "NOTIFIED" || res.CommentID == 0 || f.writes != 1 || res.CIRepairRan || res.SelectedModel != "" {
+			t.Fatal(res)
+		}
+	}
+}

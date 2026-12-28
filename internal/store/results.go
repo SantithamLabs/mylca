@@ -47,6 +47,11 @@ type PendingAck struct {
 //     acknowledgement WITHOUT reviving or mutating the destroyed task.
 //   - Original issue_number is always preserved when linking a PR.
 func (s *Store) CommitTurnResult(ctx context.Context, turnID, spriteName string, out TurnOutcome, now time.Time) (bool, error) {
+	return s.CommitTurnResultWithLimit(ctx, turnID, spriteName, out, now, 3)
+}
+
+// CommitTurnResultWithLimit uses the scheduler's configured per-PR attempt limit.
+func (s *Store) CommitTurnResultWithLimit(ctx context.Context, turnID, spriteName string, out TurnOutcome, now time.Time, limit int64) (bool, error) {
 	if turnID == "" || spriteName == "" || out.TurnID != turnID {
 		return false, ErrResultMismatch
 	}
@@ -168,14 +173,20 @@ func (s *Store) CommitTurnResult(ctx context.Context, turnID, spriteName string,
 			    last_pushed_sha = NULLIF(?3, ''),
 			    model_alias = ?4,
 			    ci_fix_attempts = ci_fix_attempts + ?5,
-			    ci_pause_notified = CASE WHEN ?6 = 1 THEN 1 ELSE ci_pause_notified END,
+			    ci_pause_notified = CASE WHEN ?6 = 1 AND EXISTS (SELECT 1 FROM ci_pauses WHERE task_id=?8 AND notice_id=?10) THEN 1 ELSE ci_pause_notified END,
 			    last_active_at = ?7,
 			    updated_at = ?7
 			WHERE id = ?8 AND state != 'DESTROYED' AND sprite_name = ?9`,
-			newPR, isBotPR, newSHA, newModel, ciDelta, ciNotified, nowTS, ct.Task.ID, spriteName); err != nil {
+			newPR, isBotPR, newSHA, newModel, ciDelta, ciNotified, nowTS, ct.Task.ID, spriteName, turnID); err != nil {
 			return fmt.Errorf("apply turn outcome to task: %w", err)
 		}
 
+		if ciDelta != 0 {
+			ct.Task.PRNumber = newPR
+			if err := tx.pauseCI(ctx, ct.Task, turnID, limit, now); err != nil {
+				return err
+			}
+		}
 		if newSHA != "" && newSHA != ct.Task.LastPushedSHA {
 			if err := tx.scheduleCI(ctx, ct.Task.ID, now); err != nil {
 				return err

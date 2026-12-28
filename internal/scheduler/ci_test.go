@@ -3,6 +3,7 @@ package scheduler
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -156,5 +157,48 @@ func TestRepairResultAccounting(t *testing.T) {
 	n, _, err := h.store.TaskCIState(ctx, task.ID)
 	if err != nil || n != 2 {
 		t.Fatal(n, err)
+	}
+}
+
+func TestPauseThreshold(t *testing.T) {
+	ctx := t.Context()
+	for _, limit := range []int64{1, 3} {
+		h := newE2EHarness(t, time.Now())
+		task, id, sprite := setupRunningTurn(t, h.store, 1, "ci:first", h.Now())
+		for i := int64(1); i <= limit; i++ {
+			if i > 1 {
+				id = h.QueueCodeTurn(task, fmt.Sprintf("ci:%d", i), h.Now())
+				if _, err := h.store.ClaimNextTurn(ctx, 2, h.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out := store.TurnOutcome{TurnID: id, Mode: "CODE", Status: "COMPLETED", Outcome: "BLOCKED", PRNumber: 7, CIRepairRan: true}
+			for _, want := range []bool{true, false} {
+				applied, err := h.store.CommitTurnResultWithLimit(ctx, id, sprite, out, h.Now(), limit)
+				if err != nil || applied != want {
+					t.Fatal(applied, err)
+				}
+			}
+			ready, err := h.store.ReadyTurns(ctx, h.Now())
+			if err != nil || i < limit && len(ready) != 0 || i == limit && (len(ready) != 1 || ready[0].Turn.Mode != "NOTICE") {
+				t.Fatal(i, ready, err)
+			}
+		}
+		h.RestartStore()
+		notice, err := h.store.ClaimNextTurn(ctx, 2, h.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ct, err := h.store.PrepareDispatch(ctx, notice.Turn.ID, sprite, time.Minute, h.Now())
+		if err != nil || ct.Turn.Event.IssueNumber != 1 || ct.Turn.Event.PRNumber != 7 || ct.Turn.Event.ForkRepoID == 0 {
+			t.Fatal(ct, err)
+		}
+		out := store.TurnOutcome{TurnID: ct.Turn.ID, Mode: "NOTICE", Status: "COMPLETED", Outcome: "NOTIFIED", PRNumber: 7}
+		if _, err := h.store.CommitTurnResult(ctx, out.TurnID, sprite, out, h.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if n, notified, err := h.store.TaskCIState(ctx, task.ID); err != nil || !notified || int64(n) != limit {
+			t.Fatal(n, notified, err)
+		}
 	}
 }

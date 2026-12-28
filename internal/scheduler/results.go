@@ -138,7 +138,7 @@ func (s *Scheduler) reconcileTurnResultLocked(ctx context.Context, turnID string
 }
 
 func (s *Scheduler) commitAndAckResultLocked(ctx context.Context, turnID, spriteName string, res sidecar.TurnResult) (bool, error) {
-	applied, err := s.state.CommitTurnResult(ctx, turnID, spriteName, store.TurnOutcome{
+	applied, err := s.state.CommitTurnResultWithLimit(ctx, turnID, spriteName, store.TurnOutcome{
 		TurnID:        res.TurnID,
 		Mode:          res.Mode,
 		Status:        res.Status,
@@ -149,7 +149,7 @@ func (s *Scheduler) commitAndAckResultLocked(ctx context.Context, turnID, sprite
 		CIRepairRan:   res.CIRepairRan,
 		Reason:        res.Reason,
 		Error:         res.Error,
-	}, s.now().UTC())
+	}, s.now().UTC(), s.cfg.MaxCIFixAttempts)
 	if err != nil {
 		// Commit failed: NEVER send DELETE so the Worker preserves result.json.
 		if errors.Is(err, store.ErrStaleGeneration) {

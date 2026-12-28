@@ -66,7 +66,7 @@ func (api *API) Write(ctx context.Context, t TurnContext, e Event, p Publication
 			return 0, errUnconfirmed
 		}
 		fallthrough
-	case "BLOCKED", "NO_CHANGES":
+	case "BLOCKED", "NO_CHANGES", "NOTIFIED":
 		if n == 0 {
 			n = e.IssueNumber
 		}
@@ -160,7 +160,7 @@ func (api *API) Find(ctx context.Context, t TurnContext, e Event, p Publication)
 			return 0, nil
 		}
 		fallthrough
-	case "NO_CHANGES", "BLOCKED":
+	case "NO_CHANGES", "BLOCKED", "NOTIFIED":
 		if n == 0 {
 			n = e.IssueNumber
 		}

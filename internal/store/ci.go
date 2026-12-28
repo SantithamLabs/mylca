@@ -46,7 +46,8 @@ func (s *Store) Publishing(ctx context.Context, id string) (bool, error) {
 func (tx *Tx) QueueRepair(ctx context.Context, t Task, e github.Event, limit int64, now time.Time) error {
 	var eligible bool
 	err := tx.sql.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND state!='DESTROYED'
- AND is_bot_authored_pr=1 AND pr_number=? AND last_pushed_sha=? AND ci_fix_attempts<?)`,
+ AND is_bot_authored_pr=1 AND pr_number=? AND last_pushed_sha=? AND ci_fix_attempts<?
+ AND NOT EXISTS (SELECT 1 FROM ci_pauses WHERE task_id=tasks.id))`,
 		t.ID, t.PRNumber, e.WorkflowRun.HeadSHA, limit).Scan(&eligible)
 	if err != nil || !eligible {
 		return err
@@ -86,5 +87,32 @@ func (tx *Tx) QueueRepair(ctx context.Context, t Task, e github.Event, limit int
 		return err
 	}
 	_, err = tx.sql.ExecContext(ctx, "UPDATE turns SET payload_json=? WHERE id=?", string(data), id)
+	return err
+}
+
+// pauseCI runs in the result transaction, after applying the attempt and
+// linking any newly published head. Use the charging turn as the cycle key.
+func (tx *Tx) pauseCI(ctx context.Context, t Task, turnID string, limit int64, now time.Time) error {
+	if limit <= 0 {
+		limit = 3
+	}
+	var reached bool
+	err := tx.sql.QueryRowContext(ctx, `SELECT ci_fix_attempts>=? AND NOT EXISTS
+ (SELECT 1 FROM ci_pauses WHERE task_id=tasks.id) FROM tasks WHERE id=?`, limit, t.ID).Scan(&reached)
+	if err != nil || !reached || t.PRNumber == 0 {
+		return err
+	}
+	key := "ci-pause:" + turnID
+	e := github.Event{DeliveryID: key, EventType: "ci", Action: "paused", RepoID: t.RepoID, RepoFullName: t.RepoFullName,
+		PRNumber: t.PRNumber, ForkRepoID: t.ForkRepoID, BaseRef: t.BaseRef}
+	id, _, err := tx.QueueTurn(ctx, t.ID, TurnRequest{Event: e, Mode: "NOTICE", DedupKey: key}, now)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.sql.ExecContext(ctx, "INSERT INTO ci_pauses(task_id,notice_id) VALUES(?,?)", t.ID, id); err != nil {
+		return err
+	}
+	_, err = tx.sql.ExecContext(ctx, `UPDATE turns SET status='SUPERSEDED',finished_at=?,error_message='CI_PAUSED'
+ WHERE task_id=? AND mode='CODE' AND status='QUEUED' AND json_array_length(payload_json,'$.ci_failures')>0`, timestamp(now), t.ID)
 	return err
 }

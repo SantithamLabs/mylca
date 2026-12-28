@@ -81,6 +81,8 @@ func (s *Store) PrepareDispatch(ctx context.Context, turnID, expectedSpriteName 
 			ev.IssueNumber = 0
 			ev.ForkRepoID = 0
 		case "NOTICE":
+			ev.IssueNumber = ct.Task.IssueNumber
+			ev.ForkRepoID = ct.Task.ForkRepoID
 			ev.PRNumber = ct.Task.PRNumber
 		}
 		if len(ev.ReviewCommentIDs) == 0 {

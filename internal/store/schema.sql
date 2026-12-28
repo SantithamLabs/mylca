@@ -80,3 +80,9 @@ CREATE TABLE IF NOT EXISTS pending_acks (
     sprite_name TEXT NOT NULL,
     created_at  TEXT NOT NULL
 );
+
+-- The notice ID identifies one pause cycle, even if the limit changes on restart.
+CREATE TABLE IF NOT EXISTS ci_pauses (
+    task_id   TEXT PRIMARY KEY REFERENCES tasks(id),
+    notice_id TEXT NOT NULL UNIQUE REFERENCES turns(id)
+);
