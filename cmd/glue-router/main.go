@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dkh/mylca/internal/config"
+	"github.com/dkh/mylca/internal/scheduler"
 	"github.com/dkh/mylca/internal/store"
 )
 
@@ -28,6 +29,18 @@ func run() error {
 	defer state.Close()
 
 	schedulerWake := make(chan struct{}, 1)
+	owner := scheduler.New(state, cfg.GitHubBotLogin)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		owner.Run(ctx, schedulerWake, log.Default())
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
 	server := &http.Server{
 		Addr:              ":8080",
 		Handler:           newPublicHandler(cfg, state.RecordDelivery, schedulerWake, log.Default()),

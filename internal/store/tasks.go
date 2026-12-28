@@ -25,17 +25,22 @@ type Task struct {
 	IsBotAuthoredPR bool
 	ModelAlias      string
 	State           string
+	Generation      int
+	SpriteName      string
+	LastPushedSHA   string
 }
 
 const taskColumns = `id, repo_id, repo_full_name, COALESCE(fork_repo_id, 0),
 	COALESCE(issue_number, 0), COALESCE(pr_number, 0), COALESCE(branch_name, ''),
-	pr_base_ref, is_bot_authored_pr, model_alias, state`
+	pr_base_ref, is_bot_authored_pr, model_alias, state, generation,
+	COALESCE(sprite_name, ''), COALESCE(last_pushed_sha, '')`
 
 func scanTask(row *sql.Row) (Task, error) {
 	var task Task
 	err := row.Scan(&task.ID, &task.RepoID, &task.RepoFullName, &task.ForkRepoID,
 		&task.IssueNumber, &task.PRNumber, &task.BranchName, &task.BaseRef,
-		&task.IsBotAuthoredPR, &task.ModelAlias, &task.State)
+		&task.IsBotAuthoredPR, &task.ModelAlias, &task.State, &task.Generation,
+		&task.SpriteName, &task.LastPushedSHA)
 	return task, err
 }
 
@@ -53,16 +58,24 @@ func taskTarget(event github.Event) (string, int, error) {
 	}
 }
 
-// FindTask resolves a normalized event without creating work. It returns
-// sql.ErrNoRows for an untracked target. Pass the current upstream name so a
-// rename is recorded in the same transaction as routing.
-func (tx *Tx) FindTask(ctx context.Context, event github.Event, now time.Time) (Task, error) {
+type taskReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func lookupTask(ctx context.Context, db taskReader, event github.Event) (Task, error) {
 	match, number, err := taskTarget(event)
 	if err != nil {
 		return Task{}, err
 	}
-	task, err := scanTask(tx.sql.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM tasks WHERE `+match,
+	return scanTask(db.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM tasks WHERE `+match,
 		event.RepoID, number))
+}
+
+// FindTask resolves a normalized event without creating work. It returns
+// sql.ErrNoRows for an untracked target. Pass the current upstream name so a
+// rename is recorded in the same transaction as routing.
+func (tx *Tx) FindTask(ctx context.Context, event github.Event, now time.Time) (Task, error) {
+	task, err := lookupTask(ctx, tx.sql, event)
 	if err != nil {
 		return Task{}, err
 	}

@@ -116,6 +116,7 @@ func TestDormantRenameClosureAndReplacement(t *testing.T) {
 	})
 	exec(t, state.db, "UPDATE tasks SET state = 'ACTIVE', generation = 3, model_alias = 'chosen'")
 	task.PRNumber, task.State, task.ModelAlias = pr.PRNumber, "ACTIVE", "chosen"
+	task.Generation = 3
 	inTransaction(t, state, func(tx *Tx) {
 		requireTask(t, tx, issue, now, task)
 	})

@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS inbox (
     processed_at       TEXT
 );
 
+CREATE INDEX IF NOT EXISTS idx_inbox_pending ON inbox(processed_at) WHERE processed_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS turns (
     id                 TEXT NOT NULL PRIMARY KEY,
     task_id            TEXT NOT NULL REFERENCES tasks(id),

@@ -27,6 +27,12 @@ The router returns `202` after committing a new delivery, `200` for duplicates o
 
 The router initializes its SQLite database before listening. The default path is `/var/lib/orchestrator/state.db`. Set `STATE_DB_PATH` to a file in an existing writable directory to override it, and reuse the same path across restarts to keep the state.
 
+## Inbox scheduling
+
+One scheduler drains the inbox in SQLite insertion order on startup and after webhook wakes. A sweep can call `Scheduler.Drain` on the same owner. Each delivery commits its task and turn changes together with `processed_at`. Failed and deferred deliveries remain pending while the scheduler continues with later rows.
+
+The scheduler processes closures and ignored events, and queues direct mentions on tracked PRs. Assignments and review requests that need live GitHub verification, review feedback and workflow completions stay pending for their routing handlers. When a handler reports a pending fork, the scheduler saves the retry time and backs off from one to eight seconds within a 15-second window per wake. A later wake or sweep resumes due checks.
+
 ## Verify webhook recovery and latency
 
 Use the `integration` build tag to run the HTTP integration tests and warm benchmark. They use signed fixtures, a loopback server, a temporary SQLite file and a buffered scheduler wake channel. They run without live credentials.
