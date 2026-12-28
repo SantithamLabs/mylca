@@ -37,12 +37,14 @@ const (
 // Never store credentials or gateway URLs here.
 type turnProgress struct {
 	gitwork.Pin
-	Phase          turnPhase       `json:"phase"`
-	ConversationID string          `json:"conversation_id,omitempty"`
-	RunID          string          `json:"run_id,omitempty"`
-	AgentOutput    json.RawMessage `json:"agent_output,omitempty"`
-	CancelReason   string          `json:"cancel_reason,omitempty"`
-	UpdatedAt      time.Time       `json:"updated_at"`
+	Target         *github.TurnContext `json:"target,omitempty"`
+	ReviewDiff     string              `json:"review_diff,omitempty"`
+	Phase          turnPhase           `json:"phase"`
+	ConversationID string              `json:"conversation_id,omitempty"`
+	RunID          string              `json:"run_id,omitempty"`
+	AgentOutput    json.RawMessage     `json:"agent_output,omitempty"`
+	CancelReason   string              `json:"cancel_reason,omitempty"`
+	UpdatedAt      time.Time           `json:"updated_at"`
 }
 
 // PromptStatus reports whether a turn's prompt is confirmed present in the saved OpenHands conversation.
@@ -418,6 +420,46 @@ func (s *sidecar) runWorkflow(
 		}
 	}()
 
+	// Prepare only before first submission. Never reset a resumed agent's files.
+	var outcomeBytes []byte
+	if s.project != nil && needsGit && progress.Phase == phaseAccepted {
+		for {
+			if checkStopped() || ctx.Err() != nil {
+				return
+			}
+			var err error
+			if access == nil {
+				access, err = github.ConnectWorker(ctx, s.gateway, s.cfg, true)
+			}
+			next := progress
+			if err == nil {
+				err = s.project.prepare(ctx, turn, access, &next)
+			}
+			if err == nil {
+				progress = next
+				break
+			}
+			if errors.Is(err, errBusy) {
+				if !s.waitRetry(ctx) {
+					return
+				}
+				continue
+			}
+			if checkStopped() || ctx.Err() != nil {
+				return
+			}
+			outcomeBytes, err = marshalFailureResult(turn, resultStatusFailed, "cannot verify or prepare GitHub target")
+			if err != nil || writeFileAtomic(outcomePath, outcomeBytes) != nil {
+				return
+			}
+			next.Phase = phaseOutcomeStored
+			if saveProgress(next) != nil {
+				return
+			}
+			break
+		}
+	}
+
 	// Step 1: Agent conversation phase (skipped for model-free NOTICE turns).
 	if turn.Mode != "NOTICE" && (progress.Phase == phaseAccepted || progress.Phase == phasePromptSubmitting || progress.Phase == phasePromptRunning) {
 		if s.agent == nil {
@@ -682,8 +724,14 @@ func (s *sidecar) runWorkflow(
 	}
 
 	// Step 2: GitHub publication phase with reconciliation before retry.
-	var outcomeBytes []byte
 	if progress.Phase == phasePublishing {
+		if s.project != nil && needsGit {
+			for s.project.finish(ctx, turn) != nil {
+				if checkStopped() || !s.waitRetry(ctx) {
+					return
+				}
+			}
+		}
 		if s.publisher == nil {
 			return
 		}

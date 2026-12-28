@@ -3,6 +3,9 @@ package gitwork
 import (
 	"github.com/dkh/mylca/internal/github"
 	"github.com/dkh/mylca/internal/testgit"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -50,4 +53,46 @@ func TestFetch(t *testing.T) {
 	check(server.Human)
 	target.HeadSHA = server.Main
 	check("")
+}
+
+func TestInstall(t *testing.T) {
+	server := testgit.New(t, nil)
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	ctx := t.Context()
+	target, e := targets()
+	for _, file := range []string{"project/common", "project/ignored", "project/.gitignore", "project/untracked", ".context/history", "cache/data", "diagnostics/log"} {
+		path := filepath.Join(root, file)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("ignored"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.ForkRepoID = 0
+	e.PRNumber = 8
+	target.HeadSHA = server.Human
+	s := session(t, root, server.URL)
+	pin, err := s.Fetch(ctx, target, e, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff, err := s.Install(ctx, pin)
+	if err != nil || !strings.Contains(diff, "+human") || strings.Contains(diff, "upstream") {
+		t.Fatalf("diff %q %v", diff, err)
+	}
+	if testgit.Git(t, project, "rev-parse", "HEAD") != server.Human || testgit.Git(t, project, "branch", "--show-current") != "" {
+		t.Fatal("wrong checkout")
+	}
+	for _, file := range []string{"ignored", "untracked", ".gitignore"} {
+		if _, err := os.Stat(filepath.Join(project, file)); !os.IsNotExist(err) {
+			t.Fatal(file)
+		}
+	}
+	for _, file := range []string{".context/history", "cache/data", "diagnostics/log", "project/common"} {
+		if _, err := os.Stat(filepath.Join(root, file)); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

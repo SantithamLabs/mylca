@@ -82,6 +82,7 @@ type sidecarOptions struct {
 }
 
 type sidecar struct {
+	project           *workspace
 	cfg               config.Worker
 	gateway           connectors.Gateway
 	leases            *lease.Manager
