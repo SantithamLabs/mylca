@@ -1,0 +1,195 @@
+package github
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	gh "github.com/google/go-github/v94/github"
+)
+
+// TurnContext contains only the target and text needed by the Worker.
+// Repository names come from numeric lookups, never from the delivery.
+type TurnContext struct {
+	Upstream, Fork        Repository
+	Base, Branch, HeadSHA string
+	Title, Body, Review   string
+	Conversation, Inline  []Feedback
+}
+
+type Feedback struct {
+	ID, Root           int64
+	Author, Body, Path string
+}
+
+func pages[T any](list func(*gh.ListOptions) ([]*T, *gh.Response, error)) ([]*T, error) {
+	var all []*T
+	for page := 1; ; page++ {
+		items, r, err := list(&gh.ListOptions{Page: page, PerPage: 100})
+		if err != nil || r == nil || r.StatusCode != 200 || items == nil {
+			return nil, errors.New("incomplete GitHub listing")
+		}
+		for _, item := range items {
+			if item == nil {
+				return nil, errors.New("invalid GitHub listing")
+			}
+		}
+		all = append(all, items...)
+		if r.NextPage == 0 && r.LastPage <= page && !strings.Contains(r.Header.Get("Link"), `rel="next"`) {
+			return all, nil
+		}
+		if r.NextPage != page+1 {
+			return nil, errors.New("incomplete GitHub pagination")
+		}
+		// Only take the page number from Link. Rebuild URLs through the Connector.
+	}
+}
+
+func (api *API) isBot(u *gh.User) bool {
+	return strings.EqualFold(u.GetLogin(), api.bot.GetLogin()) && (api.bot.GetID() == 0 || u.GetID() == api.bot.GetID())
+}
+
+func (api *API) LoadTurn(ctx context.Context, mode string, e Event) (TurnContext, error) {
+	var t TurnContext
+	up, err := api.VerifyUpstream(ctx, e.RepoID)
+	if err != nil {
+		return t, err
+	}
+	t.Upstream, t.Base = up, e.BaseRef
+	code := mode == "CODE" || mode == "NOTICE"
+	if code {
+		if e.IssueNumber <= 0 || e.ForkRepoID <= 0 || t.Base == "" {
+			return t, Denied("missing coding target")
+		}
+		fork, err := api.lookupFork(ctx, up, e.ForkRepoID, "")
+		if err != nil {
+			return t, err
+		}
+		if !fork.GetFork() || !validPart(fork.GetOwner().GetLogin()) {
+			return t, Denied("invalid fork")
+		}
+		t.Fork = Repository{fork.GetID(), fork.GetOwner().GetLogin(), fork.GetName(), fork.GetVisibility(), fork.GetDefaultBranch()}
+		t.Branch = fmt.Sprintf("mylca/issue-%d", e.IssueNumber)
+		if e.PRNumber == 0 && mode == "CODE" {
+			issue, _, err := api.client.Issues.Get(ctx, up.Owner, up.Name, e.IssueNumber)
+			if err != nil {
+				return t, errors.New("issue unavailable")
+			}
+			if issue.GetNumber() != e.IssueNumber || issue.IsPullRequest() || issue.GetState() != "open" {
+				return t, Denied("invalid or closed issue")
+			}
+			for _, u := range issue.Assignees {
+				if api.isBot(u) {
+					t.Title, t.Body = issue.GetTitle(), issue.GetBody()
+					return t, nil
+				}
+			}
+			return t, Denied("assignment withdrawn")
+		}
+	} else if (mode != "REVIEW" && mode != "REPLY") || e.ForkRepoID != 0 || e.IssueNumber != 0 {
+		return t, Denied("invalid human PR target")
+	}
+	n := e.PRNumber
+	if n <= 0 {
+		return t, Denied("missing PR")
+	}
+	pr, _, err := api.client.PullRequests.Get(ctx, up.Owner, up.Name, n)
+	if err != nil {
+		return t, errors.New("PR unavailable")
+	}
+	head, base := pr.GetHead(), pr.GetBase()
+	if pr.GetNumber() != n || pr.GetState() != "open" || base.GetRepo().GetID() != up.ID ||
+		base.GetRef() == "" || (t.Base != "" && base.GetRef() != t.Base) || head.GetSHA() == "" ||
+		pr.GetUser().GetLogin() == "" || code != api.isBot(pr.GetUser()) {
+		return t, Denied("PR target changed")
+	}
+	t.Base, t.HeadSHA, t.Title, t.Body = base.GetRef(), head.GetSHA(), pr.GetTitle(), pr.GetBody()
+	if code && (head.GetRepo().GetID() != t.Fork.ID || head.GetRef() != t.Branch) {
+		return t, Denied("unexpected fork branch")
+	}
+	if mode == "REVIEW" {
+		requested := false
+		for _, u := range pr.RequestedReviewers {
+			requested = requested || api.isBot(u)
+		}
+		if !requested || e.EventType != "pull_request" || e.Action != "review_requested" || e.RequestedReviewer == nil || !strings.EqualFold(e.RequestedReviewer.Login, api.bot.GetLogin()) {
+			return t, Denied("no explicit review request")
+		}
+	}
+	if mode == "REPLY" && (e.Comment == nil || !e.Comment.MentionsBot || e.Comment.ID <= 0 ||
+		(e.EventType != "issue_comment" && e.EventType != "pull_request_review_comment") ||
+		(e.EventType == "pull_request_review_comment") != (e.Comment.ThreadRootID > 0)) {
+		return t, Denied("invalid reply target")
+	}
+	err = api.feedback(ctx, &t, e)
+	return t, err
+}
+
+func (api *API) feedback(ctx context.Context, t *TurnContext, e Event) error {
+	u, n := t.Upstream, e.PRNumber
+	if e.ReviewID > 0 {
+		review, _, err := api.client.PullRequests.GetReview(ctx, u.Owner, u.Name, n, e.ReviewID)
+		if err != nil || review.GetID() != e.ReviewID {
+			return errors.New("review unavailable")
+		}
+		t.Review = review.GetBody()
+	}
+	needed := map[int64]bool{}
+	for _, id := range e.ReviewCommentIDs {
+		needed[id] = true
+	}
+	var root int64
+	if e.Comment != nil {
+		if e.EventType == "issue_comment" {
+			comments, err := api.conversation(ctx, u, n)
+			if err != nil {
+				return err
+			}
+			found := false
+			for _, c := range comments {
+				found = found || c.GetID() == e.Comment.ID
+				t.Conversation = append(t.Conversation, Feedback{ID: c.GetID(), Author: c.GetUser().GetLogin(), Body: c.GetBody()})
+			}
+			if !found {
+				return Denied("missing conversation comment")
+			}
+		} else {
+			root = e.Comment.ThreadRootID
+			needed[e.Comment.ID] = true
+		}
+	}
+	if e.ReviewID == 0 && len(needed) == 0 {
+		return nil
+	}
+	comments, err := pages(func(o *gh.ListOptions) ([]*gh.PullRequestComment, *gh.Response, error) {
+		if e.ReviewID > 0 && root == 0 {
+			return api.client.PullRequests.ListReviewComments(ctx, u.Owner, u.Name, n, e.ReviewID, o)
+		}
+		return api.client.PullRequests.ListComments(ctx, u.Owner, u.Name, n, &gh.PullRequestListCommentsOptions{ListOptions: *o})
+	})
+	if err != nil {
+		return err
+	}
+	foundRoot := root == 0
+	for _, c := range comments {
+		if root > 0 && c.GetInReplyTo() != root {
+			if c.GetID() != root || c.GetInReplyTo() != 0 {
+				continue
+			}
+			foundRoot = true
+		}
+		delete(needed, c.GetID())
+		t.Inline = append(t.Inline, Feedback{c.GetID(), c.GetInReplyTo(), c.GetUser().GetLogin(), c.GetBody(), c.GetPath()})
+	}
+	if !foundRoot || len(needed) > 0 {
+		return Denied("missing review thread or feedback")
+	}
+	return nil
+}
+
+func (api *API) conversation(ctx context.Context, u Repository, n int) ([]*gh.IssueComment, error) {
+	return pages(func(o *gh.ListOptions) ([]*gh.IssueComment, *gh.Response, error) {
+		return api.client.Issues.ListComments(ctx, u.Owner, u.Name, n, &gh.IssueListCommentsOptions{ListOptions: *o})
+	})
+}
