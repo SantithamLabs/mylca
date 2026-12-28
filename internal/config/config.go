@@ -28,6 +28,10 @@ type Config struct {
 	DefaultModel         string
 	StateDBPath          string
 
+	FlyOrg          string
+	FlyBillingURL   string
+	FlyBillingToken string
+
 	IdleTimeoutMS         int64
 	LeaseTTL              time.Duration
 	LeaseRenewEvery       time.Duration
@@ -169,9 +173,20 @@ func load(lookupEnv func(string) (string, bool)) (Config, error) {
 		MaxCIFixAttempts:      3,
 		InactiveWorkerTTL:     30 * 24 * time.Hour,
 	}
-	// Discovery failures must not prevent webhook intake or cleanup.
+	// Discovery and billing failures must not prevent webhook intake or cleanup.
 	connectorID, _ := lookupEnv("GITHUB_API_CONNECTOR_ID")
 	cfg.GitHubAPIConnectorID = strings.TrimSpace(connectorID)
+	flyOrg, _ := lookupEnv("FLY_ORG")
+	cfg.FlyOrg = strings.TrimSpace(flyOrg)
+	if rawBillingURL, ok := lookupEnv("FLY_BILLING_URL"); ok && strings.TrimSpace(rawBillingURL) != "" {
+		u, err := url.Parse(strings.TrimSpace(rawBillingURL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Fragment != "" {
+			return Config{}, errors.New("FLY_BILLING_URL must be an http or https URL without credentials")
+		}
+		cfg.FlyBillingURL = strings.TrimSpace(rawBillingURL)
+	}
+	billingToken, _ := lookupEnv("FLY_BILLING_TOKEN")
+	cfg.FlyBillingToken = strings.TrimSpace(billingToken)
 	if model, ok := lookupEnv("DEFAULT_MODEL"); ok {
 		if strings.TrimSpace(model) == "" {
 			return Config{}, errors.New("DEFAULT_MODEL must be a model alias")
