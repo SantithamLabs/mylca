@@ -39,3 +39,59 @@ func TestCodePrompt(t *testing.T) {
 		t.Fatal(string(raw))
 	}
 }
+
+func TestFeedbackPrompt(t *testing.T) {
+	root := t.TempDir()
+	turn := dispatch{Mode: "REVIEW", Event: github.Event{PRNumber: 42}}
+	p := turnProgress{Target: &github.TurnContext{HeadSHA: strings.Repeat("a", 40), Title: "Fix bug"}, ReviewDiff: "+changed"}
+	p.InputHeadSHA = p.Target.HeadSHA
+	check := func(want ...string) {
+		t.Helper()
+		msg, err := buildPrompt(root, turn, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range want {
+			if !strings.Contains(msg, s) {
+				t.Fatal(s)
+			}
+		}
+		if strings.Contains(msg, "PUSHED") {
+			t.Fatal("published edits")
+		}
+	}
+	check("Fix bug", "+changed", "REQUEST_CHANGES", "COMMENT")
+	turn.Mode = "REPLY"
+	turn.Event.Comment = &github.Comment{ID: 7, ThreadRootID: 2, MentionsBot: true}
+	p.Target.Inline = []github.Feedback{{ID: 2, Body: "original"}, {ID: 7, Root: 2, Body: "@bot explain"}}
+	check("rooted at comment 2", "original", "@bot explain", "REPLIED")
+	turn.Event.Comment.ThreadRootID = 0
+	p.Target.Conversation = []github.Feedback{{ID: 7, Body: "general question"}}
+	check("PR conversation", "general question", "REPLIED")
+	turn.Mode = "NOTICE"
+	if _, err := buildPrompt(root, turn, p); err == nil {
+		t.Fatal("NOTICE prompt")
+	}
+}
+
+func TestFeedbackValidation(t *testing.T) {
+	for _, tc := range []struct {
+		mode, text string
+		valid      bool
+	}{
+		{"REVIEW", `{"outcome":"COMMENT","summary":"ok"}`, true},
+		{"REVIEW", `{"outcome":"REQUEST_CHANGES","summary":"bug"}`, true},
+		{"REPLY", `{"outcome":"REPLIED","summary":"answer"}`, true},
+		{"REVIEW", `{"outcome":"APPROVE","summary":"ok"}`, false},
+		{"REPLY", `{"outcome":"COMMENT","summary":"answer"}`, false},
+		{"REPLY", `{"outcome":"PUSHED","summary":"bad"}`, false},
+		{"REVIEW", `{"outcome":"PUSHED","summary":"bad"}`, false},
+		{"REVIEW", `{"outcome":"COMMENT","summary":"bad","commit":"other"}`, false},
+		{"REVIEW", "not json", false},
+		{"REPLY", `{"outcome":"REPLIED","summary":" "}`, false},
+	} {
+		if raw := agentOutput(tc.mode, tc.text); (string(raw) != "{}") != tc.valid {
+			t.Fatal(tc, string(raw))
+		}
+	}
+}

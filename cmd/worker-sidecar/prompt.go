@@ -46,6 +46,33 @@ func buildPrompt(root string, turn dispatch, p turnProgress) (string, error) {
 			fmt.Fprintf(&b, "Address current feedback on PR #%d for issue #%d, including the review and inline comments. ", turn.Event.PRNumber, turn.Event.IssueNumber)
 		}
 		b.WriteString(`Inspect the project instructions, make the requested changes, and run relevant checks. Fix failures when possible. Commit completed changes locally on detached HEAD. Use PUSHED only to request publication of a tested commit, NO_CHANGES if no edit is necessary, or BLOCKED with a short reason when unable to finish. Include checks as an array of objects with command (string) and passed (boolean), recording what actually ran. Include results in the summary.`)
+	case "REVIEW":
+		if turn.Event.PRNumber <= 0 || p.Target.HeadSHA != p.InputHeadSHA {
+			return "", errors.New("missing review target")
+		}
+		fmt.Fprintf(&b, "Review PR #%d at the pinned commit. Identify concrete defects with file and line references. Use REQUEST_CHANGES for blocking issues or COMMENT otherwise. Never approve or edit the checkout. The diff from the merge base follows.\n%s\n", turn.Event.PRNumber, p.ReviewDiff)
+	case "REPLY":
+		e := turn.Event
+		if e.PRNumber <= 0 || e.Comment == nil || !e.Comment.MentionsBot || p.Target.HeadSHA != p.InputHeadSHA {
+			return "", errors.New("missing reply target")
+		}
+		comments := p.Target.Conversation
+		location := "PR conversation"
+		if root := e.Comment.ThreadRootID; root > 0 {
+			comments = p.Target.Inline
+			location = fmt.Sprintf("inline thread rooted at comment %d", root)
+		}
+		found := false
+		for _, item := range comments {
+			if item.ID == e.Comment.ID && item.Root == e.Comment.ThreadRootID {
+				fmt.Fprintf(&b, "Answer the mention in comment %d on PR #%d in the %s. Write only a reply with outcome REPLIED. Never submit a review or edit files. Triggering comment from %s follows.\n%s\n", item.ID, e.PRNumber, location, item.Author, item.Body)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "", errors.New("missing triggering comment")
+		}
 	default:
 		return "", errors.New("unsupported agent mode")
 	}
@@ -72,6 +99,10 @@ func agentOutput(mode, text string) json.RawMessage {
 		return invalid
 	}
 	switch mode + "/" + answer.Outcome {
+	case "REVIEW/COMMENT", "REVIEW/REQUEST_CHANGES", "REPLY/REPLIED":
+		if answer.Reason != "" || answer.Checks != nil {
+			return invalid
+		}
 	case "CODE/PUSHED", "CODE/NO_CHANGES", "CODE/BLOCKED":
 		for _, check := range answer.Checks {
 			if check.Passed == nil || strings.TrimSpace(check.Command) == "" {
