@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"time"
@@ -29,6 +30,9 @@ func main() {
 		Leases:  leases,
 	})
 	if err != nil {
+		log.Fatal(err)
+	}
+	if err := sc.Recover(context.Background()); err != nil {
 		log.Fatal(err)
 	}
 	server := &http.Server{

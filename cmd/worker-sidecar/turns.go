@@ -58,25 +58,36 @@ type turnExecution struct {
 	Access   *github.WorkerAccess
 	Lease    *lease.Handle
 	TurnDir  string
+	Progress turnProgress
 }
 
 type turnRunner func(ctx context.Context, exec turnExecution)
 
 type sidecarOptions struct {
-	Config  config.Worker
-	Gateway connectors.Gateway
-	Leases  *lease.Manager
-	Now     func() time.Time
-	RunTurn turnRunner
+	Config            config.Worker
+	Gateway           connectors.Gateway
+	Leases            *lease.Manager
+	Now               func() time.Time
+	RunTurn           turnRunner
+	Agent             AgentClient
+	Publisher         Publisher
+	Deliverer         ResultDeliverer
+	Terminator        Terminator
+	ReconcileInterval time.Duration
 }
 
 type sidecar struct {
-	cfg      config.Worker
-	gateway  connectors.Gateway
-	leases   *lease.Manager
-	turnsDir string
-	now      func() time.Time
-	runTurn  turnRunner
+	cfg               config.Worker
+	gateway           connectors.Gateway
+	leases            *lease.Manager
+	turnsDir          string
+	now               func() time.Time
+	runTurn           turnRunner
+	agent             AgentClient
+	publisher         Publisher
+	deliverer         ResultDeliverer
+	terminator        Terminator
+	reconcileInterval time.Duration
 
 	submitMu sync.Mutex // serializes POST /internal/v1/turns submissions
 
@@ -114,20 +125,25 @@ func newSidecar(opts sidecarOptions) (*sidecar, error) {
 	if now == nil {
 		now = time.Now
 	}
-	runTurn := opts.RunTurn
-	if runTurn == nil {
-		runTurn = func(context.Context, turnExecution) {}
+	reconcileInterval := opts.ReconcileInterval
+	if reconcileInterval <= 0 {
+		reconcileInterval = defaultReconcileRetryInterval
 	}
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &sidecar{
-		cfg:        opts.Config,
-		gateway:    opts.Gateway,
-		leases:     leases,
-		turnsDir:   filepath.Join(workspace, turnsDirName),
-		now:        now,
-		runTurn:    runTurn,
-		baseCtx:    baseCtx,
-		baseCancel: baseCancel,
+		cfg:               opts.Config,
+		gateway:           opts.Gateway,
+		leases:            leases,
+		turnsDir:          filepath.Join(workspace, turnsDirName),
+		now:               now,
+		runTurn:           opts.RunTurn,
+		agent:             opts.Agent,
+		publisher:         opts.Publisher,
+		deliverer:         opts.Deliverer,
+		terminator:        opts.Terminator,
+		reconcileInterval: reconcileInterval,
+		baseCtx:           baseCtx,
+		baseCancel:        baseCancel,
 	}, nil
 }
 
@@ -296,9 +312,20 @@ func (s *sidecar) acceptTurn(ctx context.Context, turn dispatch, needsGit bool) 
 
 	// 7. Persist accepted metadata atomically BEFORE acquiring lease or returning 202.
 	createdDir := !dispatchExists
+	progress := turnProgress{Phase: phaseAccepted, UpdatedAt: s.now().UTC()}
 	if !dispatchExists {
 		if err := writeFileAtomic(dispatchPath, canonical); err != nil {
 			return acceptOutcome{status: http.StatusServiceUnavailable, errMsg: "cannot persist turn metadata"}
+		}
+		if err := writeProgress(filepath.Join(dir, progressFileName), progress); err != nil {
+			_ = os.RemoveAll(dir)
+			return acceptOutcome{status: http.StatusServiceUnavailable, errMsg: "cannot persist turn progress"}
+		}
+	} else {
+		var err error
+		progress, err = readProgress(filepath.Join(dir, progressFileName))
+		if err != nil {
+			return acceptOutcome{status: http.StatusInternalServerError, errMsg: "cannot read turn progress"}
 		}
 	}
 
@@ -319,20 +346,7 @@ func (s *sidecar) acceptTurn(ctx context.Context, turn dispatch, needsGit bool) 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		defer func() {
-			_ = handle.Release(context.Background())
-			s.mu.Lock()
-			if s.activeTurn == turn.TurnID {
-				s.activeTurn = ""
-			}
-			s.mu.Unlock()
-		}()
-		s.runTurn(s.baseCtx, turnExecution{
-			Dispatch: turn,
-			Access:   access,
-			Lease:    handle,
-			TurnDir:  dir,
-		})
+		s.runWorkflow(s.baseCtx, turn, needsGit, progress, access, handle, dir, !createdDir)
 	}()
 
 	return acceptOutcome{status: http.StatusAccepted}
