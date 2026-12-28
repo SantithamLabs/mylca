@@ -61,7 +61,11 @@ func TestReconnect(t *testing.T) {
 func TestServerCommand(t *testing.T) {
 	t.Setenv("OH_SECRET_KEY", "secret")
 	t.Setenv("OH_SESSION_API_KEYS_1", "key")
-	cmd := NewServer(New(t.TempDir())).command()
+	root := t.TempDir()
+	cmd := NewServer(New(root)).command()
+	if !strings.Contains(strings.Join(cmd.Env, " "), "XDG_CACHE_HOME="+filepath.Join(root, ".cache")) {
+		t.Fatal("cache in disposable checkout")
+	}
 	if strings.Join(cmd.Args[1:], " ") != "--host 127.0.0.1 --port 8000" || strings.Contains(strings.Join(cmd.Env, " "), "OH_SECRET_KEY") || strings.Contains(strings.Join(cmd.Env, " "), "OH_SESSION_API_KEYS_") {
 		t.Fatal("invalid server isolation")
 	}

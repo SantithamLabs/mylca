@@ -20,9 +20,10 @@ type githubPublisher struct{ root string }
 // The agent proposes an outcome and text only. Read the commit from the
 // detached checkout and derive all identifiers from trusted Worker state.
 type proposal struct {
-	Outcome string `json:"outcome"`
-	Summary string `json:"summary"`
-	Reason  string `json:"reason,omitempty"`
+	Checks  []checkResult `json:"checks,omitempty"`
+	Outcome string        `json:"outcome"`
+	Summary string        `json:"summary"`
+	Reason  string        `json:"reason,omitempty"`
 }
 
 type publication struct {

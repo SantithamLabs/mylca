@@ -5,11 +5,13 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/dkh/mylca/internal/config"
 	"github.com/dkh/mylca/internal/connectors"
 	"github.com/dkh/mylca/internal/lease"
+	"github.com/dkh/mylca/internal/openhands"
 )
 
 func main() {
@@ -24,9 +26,23 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	path := os.Getenv("MYLCA_MODELS")
+	if path == "" {
+		path = "deploy/models.yaml"
+	}
+	catalog, err := config.LoadCatalog(path)
+	if err != nil {
+		log.Fatal(err)
+	}
+	gateway := connectors.Gateway{}
+	runtime := openhands.NewServer(openhands.New(cfg.WorkspaceDir))
+	agent := &workerAgent{server: runtime, catalog: catalog, gateway: gateway, root: cfg.WorkspaceDir}
 	sc, err := newSidecar(sidecarOptions{
 		Config:      cfg,
-		Gateway:     connectors.Gateway{},
+		Gateway:     gateway,
+		Agent:       agent,
+		AgentServer: runtime,
+		Processes:   runtime,
 		Leases:      leases,
 		Publisher:   githubPublisher{root: cfg.WorkspaceDir},
 		Deliverer:   newCallbackDeliverer(cfg.CallbackURL, nil, nil, nil),

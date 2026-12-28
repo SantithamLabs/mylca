@@ -97,6 +97,12 @@ func (w workspaceManager) prepare(ctx context.Context, turn dispatch, a *github.
 
 // Agent output must be durable before discarding a read-only turn.
 func (w workspaceManager) finish(ctx context.Context, turn dispatch) error {
+	if w.processes == nil {
+		return errBusy
+	}
+	if err := w.processes.TerminateTools(ctx, turn.TurnID); err != nil {
+		return err
+	}
 	if !w.stopped(ctx, turn.TurnID) {
 		return errBusy
 	}
