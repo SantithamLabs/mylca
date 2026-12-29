@@ -40,7 +40,7 @@ func newFixture(t *testing.T, path string) (*Scheduler, *fixture) {
 
 func review(id string) github.Event {
 	return github.Event{DeliveryID: id, RepoID: 12, RepoFullName: "org/old", PRNumber: 7, BaseRef: "release",
-		EventType: "pull_request", Action: "review_requested", Sender: &github.User{Login: "maintainer"},
+		EventType: "pull_request", Action: "review_requested", Sender: member(),
 		PRAuthor: &github.User{Login: "human"}, RequestedReviewer: &github.User{Login: "HELPER", ID: 99}}
 }
 
@@ -54,7 +54,6 @@ func drain(t *testing.T, s *Scheduler) {
 func TestRouteAssignmentAndReview(t *testing.T) {
 	s, f := newFixture(t, t.TempDir()+"/state.db")
 	event := assignment("first", 1)
-	event.Sender = &github.User{Login: "someone"}
 	record(t, s, event)
 	drain(t, s)
 	count(t, f.db, 1, `SELECT count(*) FROM tasks WHERE repo_id=12 AND repo_full_name='org/current'
@@ -82,7 +81,10 @@ func TestRouteAssignmentAndReview(t *testing.T) {
 	execute(t, f.db, "UPDATE tasks SET state='DORMANT', model_alias='chosen' WHERE pr_number=7")
 	record(t, s, review("again"))
 	drain(t, s)
-	if !slices.Equal(f.Calls, []string{"list", "user", "repositories/12", "list", "user", "repositories/12"}) {
+	if !slices.Equal(f.Calls, []string{
+		"list", "user", "repositories/12", "orgs/org/memberships/maintainer",
+		"list", "user", "repositories/12", "orgs/org/memberships/maintainer",
+	}) {
 		t.Fatalf("review requests made unexpected calls: %v", f.Calls)
 	}
 	count(t, f.db, 1, "SELECT count(*) FROM tasks WHERE pr_number=7 AND pr_base_ref='release' AND fork_repo_id IS NULL AND model_alias='chosen'")

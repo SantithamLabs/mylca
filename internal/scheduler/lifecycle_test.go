@@ -61,10 +61,10 @@ func TestWorkerLifecycleAcrossSweepCrashesAndReactivation(t *testing.T) {
 		}
 		return task
 	}
-	checkBudget := func(id string) {
+	checkBudget := func(id string, want int) {
 		t.Helper()
-		if attempts, notified, err := h.store.TaskCIState(ctx, id); err != nil || attempts != 1 || notified {
-			t.Fatalf("saved CI budget = %d/%v, err=%v", attempts, notified, err)
+		if attempts, notified, err := h.store.TaskCIState(ctx, id); err != nil || attempts != want || notified {
+			t.Fatalf("saved CI budget = %d/%v, err=%v, want %d/false", attempts, notified, err, want)
 		}
 	}
 
@@ -140,7 +140,7 @@ func TestWorkerLifecycleAcrossSweepCrashesAndReactivation(t *testing.T) {
 	if got := readTask(task.ID); got != want {
 		t.Fatalf("restart did not confirm old Worker absence: %+v, want %+v", got, want)
 	}
-	checkBudget(task.ID)
+	checkBudget(task.ID, 1)
 	for _, keep := range []store.Task{recent, deferred} {
 		got := readTask(keep.ID)
 		if got.State != "ACTIVE" || h.spritesFake.sprites[got.SpriteName] == nil {
@@ -154,7 +154,7 @@ func TestWorkerLifecycleAcrossSweepCrashesAndReactivation(t *testing.T) {
 	h.SetBilling(http.StatusOK, goodBilling)
 	h.gh.SetRoute("repos/org/current/pulls/7", (&ciWorker{h: h, head: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}).pull(""))
 	if _, err := h.store.RecordDelivery(ctx, github.Event{DeliveryID: "follow-up", EventType: "issue_comment", Action: "created", RepoID: 12, PRNumber: 7,
-		Comment: &github.Comment{ID: 12, MentionsBot: true, Author: &github.User{Login: "automation[bot]", Type: "Bot"}}}, h.Now()); err != nil {
+		Sender: member(), Comment: &github.Comment{ID: 12, MentionsBot: true, Author: member()}}, h.Now()); err != nil {
 		t.Fatal(err)
 	}
 	drain()
@@ -163,7 +163,7 @@ func TestWorkerLifecycleAcrossSweepCrashesAndReactivation(t *testing.T) {
 	if got := readTask(task.ID); got != want || resumed.Event.PRNumber != 7 || resumed.Model != original.ModelAlias {
 		t.Fatalf("reactivation changed durable task context or did not dispatch: task=%+v, dispatch=%+v", got, resumed)
 	}
-	checkBudget(task.ID)
+	checkBudget(task.ID, 0) // A new member instruction resets the repair budget.
 
 	prClose("replacement-close", 7)
 	occupied(2)
@@ -186,5 +186,5 @@ func TestWorkerLifecycleAcrossSweepCrashesAndReactivation(t *testing.T) {
 	if !slices.Equal(destroyed, []string{"wk-12-1-g1", "wk-12-1-g1", "wk-12-1-g2", "wk-12-3-g1"}) || h.spritesFake.sprites[want.SpriteName] != nil {
 		t.Fatalf("unexpected destroy targets or surviving replacement: %v", destroyed)
 	}
-	checkBudget(task.ID)
+	checkBudget(task.ID, 0)
 }

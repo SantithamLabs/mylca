@@ -65,6 +65,7 @@ func GitHubAPIAllowedEndpoints(orgLogin, botLogin string) []string {
 	return []string{
 		"/user",
 		"/user/repos",
+		fmt.Sprintf("/orgs/%s/memberships/*", orgLogin),
 		"/repositories/*",
 		"/graphql",
 		fmt.Sprintf("/repos/%s/*", orgLogin),
@@ -119,12 +120,12 @@ func provisionConnectorsStep(githubAPIBaseURL string, httpClient *http.Client) S
 			}
 			if ghConn == nil {
 				authResp, aErr := sc.Connectors.AuthorizeOAuth(ctx, "github", spritesdk.ConnectorAuthorizeOAuthParams{
-					Scopes: spritesdk.Some("repo"),
+					Scopes: spritesdk.Some("repo,read:org"),
 				})
 				if aErr == nil && authResp != nil && authResp.AuthorizeURL != "" {
-					return fmt.Errorf("GitHub OAuth Connector is not authorized yet; open %s as %s, authorize 'repo' access, then click Retry from Failed Step", authResp.AuthorizeURL, cfg.GitHubBotLogin)
+					return fmt.Errorf("GitHub OAuth Connector is not authorized yet; open %s as %s, authorize 'repo' and 'read:org', then click Retry from Failed Step", authResp.AuthorizeURL, cfg.GitHubBotLogin)
 				}
-				return fmt.Errorf("GitHub OAuth Connector not found in organization %s; authorize Fly's GitHub OAuth Connector as %s with 'repo' scope, then retry", cfg.FlyOrg, cfg.GitHubBotLogin)
+				return fmt.Errorf("GitHub OAuth Connector not found in organization %s; authorize Fly's GitHub OAuth Connector as %s with 'repo' and 'read:org', then retry", cfg.FlyOrg, cfg.GitHubBotLogin)
 			}
 
 			apiEndpoints := GitHubAPIAllowedEndpoints(cfg.GitHubOrgLogin, cfg.GitHubBotLogin)

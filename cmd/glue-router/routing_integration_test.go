@@ -34,19 +34,19 @@ import (
 const (
 	project       = `{"id":12,"full_name":"org/current"}`
 	otherProject  = `{"id":13,"full_name":"org/other"}`
-	reviewRequest = `"action":"review_requested","sender":{"login":"maintainer"},
+	reviewRequest = `"action":"review_requested","sender":{"login":"maintainer","id":123},
 		"pull_request":{"number":7,"user":{"login":"author"},"base":{"ref":"release"}},
 		"requested_reviewer":{"login":"HELPER","id":99}`
-	mention = `"action":"created","sender":{"login":"maintainer"},"issue":{"number":7,"pull_request":{}},
+	mention = `"action":"created","sender":{"login":"maintainer","id":123},"issue":{"number":7,"pull_request":{}},
 		"comment":{"id":20,"user":{"login":"maintainer"},"body":"@helper please explain"}`
-	inline = `"action":"created","sender":{"login":"maintainer"},"pull_request":{"number":7},"comment":{"id":31,
+	inline = `"action":"created","sender":{"login":"maintainer","id":123},"pull_request":{"number":7},"comment":{"id":31,
 		"pull_request_review_id":81,"in_reply_to_id":30,"body":"Please fix this."}`
-	submittedReview = `"action":"submitted","sender":{"login":"maintainer"},"pull_request":{"number":7},
+	submittedReview = `"action":"submitted","sender":{"login":"maintainer","id":123},"pull_request":{"number":7},
 		"review":{"id":81,"state":"CHANGES_REQUESTED"}`
 )
 
 func issueAssigned(number int) string {
-	return fmt.Sprintf(`"action":"assigned","sender":{"login":"maintainer"},
+	return fmt.Sprintf(`"action":"assigned","sender":{"login":"maintainer","id":123},
 		"issue":{"number":%d},"assignee":{"login":"helper","id":99}`, number)
 }
 
@@ -169,6 +169,74 @@ func (a *routingApp) turn(repo int64, key, mode string, delay time.Duration) git
 		a.t.Fatalf("%s: invalid payload %s, %v", key, payload, err)
 	}
 	return event
+}
+
+func TestRoutingRequiresActiveOrganizationMembership(t *testing.T) {
+	api := testgithub.New(t)
+	api.SetRoute("repositories/12", strings.Replace(testgithub.Upstream, "private", "public", 1))
+	api.SetRoute("user/repos/1", `[{"id":12}]`)
+	api.SetRoute("repos/helper/current", "missing")
+	api.SetRoute("orgs/org/memberships/outsider", "missing")
+	app := openRoutingApp(t, filepath.Join(t.TempDir(), "state.db"), api)
+	if err := app.state.WithTx(t.Context(), func(tx *store.Tx) error {
+		issue := github.Event{EventType: "issues", Action: "assigned", RepoID: 12, IssueNumber: 2,
+			RepoFullName: "org/current", BaseRef: "trunk"}
+		task, err := tx.CreateTask(t.Context(), issue, 44, "configured", time.Now())
+		if err != nil {
+			return err
+		}
+		return tx.LinkPR(t.Context(), task.ID, 7, time.Now())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.exec("UPDATE tasks SET state='DORMANT', generation=2")
+	drain := func() {
+		t.Helper()
+		if err := app.owner.Drain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, event := range []struct{ id, kind, fields string }{
+		{"assign", "issues", issueAssigned(1)},
+		{"reassign", "issues", issueAssigned(2)},
+		{"review", "pull_request", strings.Replace(reviewRequest, `"number":7`, `"number":8`, 1)},
+		{"review-feedback", "pull_request_review", submittedReview},
+		{"inline-feedback", "pull_request_review_comment", inline},
+		{"mention", "issue_comment", mention},
+	} {
+		app.post(project, event.id, event.kind, strings.ReplaceAll(event.fields, "maintainer", "outsider"), 202)
+	}
+	drain()
+	app.count(6, "SELECT count(*) FROM inbox WHERE processed_at IS NOT NULL AND json_extract(routing_json,'$.phase')='blocked'")
+	app.count(1, "SELECT count(*) FROM tasks WHERE state='DORMANT'")
+	app.count(1, "SELECT count(*) FROM tasks")
+	app.count(0, "SELECT count(*) FROM turns")
+	if slices.Contains(api.Calls, "repos/org/current/forks") {
+		t.Fatal("nonmember assignment requested a fork")
+	}
+
+	const membership = "orgs/org/memberships/maintainer"
+	api.SetRoute(membership, strings.Replace(testgithub.Member, `"active"`, `"pending"`, 1))
+	app.post(project, "pending", "issue_comment", mention, 202)
+	drain()
+	api.SetRoute(membership, testgithub.Member)
+	app.post(project, "wrong-id", "issue_comment", strings.Replace(mention, `"id":123`, `"id":456`, 1), 202)
+	app.post(project, "no-sender", "issue_comment", strings.Replace(mention, `"sender":{"login":"maintainer","id":123},`, "", 1), 202)
+	drain()
+	app.count(9, "SELECT count(*) FROM inbox WHERE processed_at IS NOT NULL AND json_extract(routing_json,'$.phase')='blocked'")
+	app.count(0, "SELECT count(*) FROM turns")
+
+	api.SetRoute(membership, "unavailable")
+	app.post(project, "retry", "issue_comment", mention, 202)
+	drain()
+	app.count(1, "SELECT count(*) FROM inbox WHERE delivery_id='retry' AND processed_at IS NULL")
+	app.count(0, "SELECT count(*) FROM turns")
+	api.SetRoute(membership, testgithub.Member)
+	// Make the scheduled retry due without sleeping.
+	app.exec("UPDATE inbox SET retry_after=NULL WHERE delivery_id='retry'")
+	drain()
+	app.turn(12, "retry", "CODE", 0)
+	app.count(1, "SELECT count(*) FROM turns")
 }
 
 func TestRoutingReplayAndPRClosure(t *testing.T) {

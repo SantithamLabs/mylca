@@ -24,7 +24,7 @@ The refresh compares URL, activation, JSON format and subscriptions. It cannot r
 
 ## Confirm delivery and redelivery
 
-Use a disposable [opted-in repository](github-onboarding.md#enroll-rename-or-remove-a-repository). Assign a fresh test issue to the bot from a human account. This can start real work and incur costs. In **Settings → Webhooks → the hook → Recent Deliveries**, locate the `issues` delivery with action `assigned`. Record its `X-GitHub-Delivery` ID, response status and elapsed time.
+Use a disposable [opted-in repository](github-onboarding.md#enroll-rename-or-remove-a-repository). Assign a fresh test issue to the bot from an active organization member’s account. This can start real work and incur costs. In **Settings → Webhooks → the hook → Recent Deliveries**, locate the `issues` delivery with action `assigned`. Record its `X-GitHub-Delivery` ID, response status and elapsed time.
 
 On the orchestrator, open the configured SQLite database read-only (default `/var/lib/orchestrator/state.db`). In a SQLite client, bind `:delivery_id` to the delivery ID and run:
 
@@ -42,7 +42,7 @@ Expect `202` and one row on first receipt. Select the same delivery in GitHub an
 
 | Result | Operator action |
 | --- | --- |
-| `202` | A new supported delivery was stored. This is not proof of repository eligibility, Worker admission or completion. |
+| `202` | A new supported delivery was stored. This is not proof of sender membership, repository eligibility, Worker admission or completion. |
 | `200` | Duplicate or ignored event. Check the delivery ID, event/action, sender and numeric organization ID. A duplicate has an existing row; an ignored event with a fresh ID has none. |
 | `401` | Verify the signing secret on both sides and that no proxy rewrites the body. If lost, rotate the secret on the orchestrator and hook together. Redeliver affected events after repair. |
 | `400` or `413` | Check JSON format, required headers and payload size. Correct the source before retrying; do not edit and replay a private payload. |

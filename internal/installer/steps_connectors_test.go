@@ -203,7 +203,17 @@ func TestProvisionConnectorsStepIdempotencyAndPolicies(t *testing.T) {
 	if customCreated != 1 || customUpdated != 1 {
 		t.Fatalf("expected 1 create and 1 in-place update, got created=%d updated=%d", customCreated, customUpdated)
 	}
-	if gotOAuthPolicy == nil || gotGitPolicy == nil {
-		t.Fatalf("expected both OAuth and Git policies to be updated")
+	apiPolicy, _ := gotOAuthPolicy["access_policy"].(map[string]any)
+	endpoints, _ := apiPolicy["allowed_endpoints"].([]any)
+	wantMembership := "/orgs/" + cfg.Raw.GitHubOrgLogin + "/memberships/*"
+	foundMembership := false
+	for _, endpoint := range endpoints {
+		if endpoint == wantMembership {
+			foundMembership = true
+			break
+		}
+	}
+	if !foundMembership || gotGitPolicy == nil {
+		t.Fatalf("expected OAuth policy to allow %s and Git policy to be updated", wantMembership)
 	}
 }

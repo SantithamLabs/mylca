@@ -46,8 +46,11 @@ type router struct {
 
 func (r router) prepare(ctx context.Context, d store.Delivery, task store.Task) (decision, error) {
 	event := d.Event
+	var followup decision
 	switch event.EventType {
 	case "workflow_run", "ci":
+		// A wake signal only: CI authorization comes from live required checks
+		// on the tracked bot PR and its recorded publication, not the sender.
 		return r.ci(ctx, event, task)
 	case "issues":
 		if event.Action != "assigned" || event.Assignee == nil || !strings.EqualFold(event.Assignee.Login, r.cfg.GitHubBotLogin) {
@@ -65,11 +68,13 @@ func (r router) prepare(ctx context.Context, d store.Delivery, task store.Task) 
 			(event.ReviewState != "changes_requested" && event.ReviewState != "commented") {
 			return decision{action: ignore}, nil
 		}
-		return r.feedback(d, task), nil
+		followup = r.feedback(d, task)
 	case "issue_comment", "pull_request_review_comment":
-		return r.routeComment(d, task), nil
+		followup = r.routeComment(d, task)
+		if followup.action == ignore {
+			return followup, nil
+		}
 	default:
-
 		return decision{action: deferDelivery}, nil
 	}
 
@@ -90,6 +95,12 @@ func (r router) prepare(ctx context.Context, d store.Delivery, task store.Task) 
 	up, err := api.VerifyUpstream(ctx, event.RepoID)
 	if err != nil {
 		return progress.failure(err), nil
+	}
+	if err := api.VerifyOrgMember(ctx, up, event.Sender); err != nil {
+		return progress.failure(err), nil
+	}
+	if followup.action != deferDelivery {
+		return followup, nil
 	}
 	plan := decision{action: enqueue, repoFullName: up.FullName(), defaultModel: r.cfg.DefaultModel}
 	if event.EventType == "pull_request" {

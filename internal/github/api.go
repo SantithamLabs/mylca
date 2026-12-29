@@ -166,6 +166,25 @@ func (api *API) verifyGrant(ctx context.Context, id int64) error {
 	}
 }
 
+// VerifyOrgMember checks the signed sender against the live membership of a verified upstream's owner.
+func (api *API) VerifyOrgMember(ctx context.Context, up Repository, sender *User) error {
+	if sender == nil || sender.ID <= 0 || !validPart(sender.Login) {
+		return Denied("missing or invalid GitHub sender")
+	}
+	membership, resp, err := api.client.Organizations.GetOrgMembership(ctx, sender.Login, up.Owner)
+	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || membership == nil {
+		if resp != nil && resp.StatusCode == http.StatusNotFound {
+			return Denied("GitHub organization membership not found")
+		}
+		return errors.New("cannot verify GitHub organization membership")
+	}
+	if membership.GetOrganization().GetID() != api.orgID || membership.GetUser().GetID() != sender.ID ||
+		membership.GetState() != "active" {
+		return Denied("sender is not a verified active GitHub organization member")
+	}
+	return nil
+}
+
 func (api *API) VerifyAssignment(ctx context.Context, up Repository, number int) error {
 	issue, _, err := api.client.Issues.Get(ctx, up.Owner, up.Name, number)
 	if err != nil || issue.GetNumber() != number {

@@ -11,9 +11,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/dkh/mylca/internal/config"
+	"github.com/dkh/mylca/internal/connectors"
 	"github.com/dkh/mylca/internal/github"
 	"github.com/dkh/mylca/internal/store"
+	"github.com/dkh/mylca/internal/testgithub"
 )
 
 func seedBotPR(t *testing.T, s *Scheduler) {
@@ -32,13 +33,13 @@ func seedBotPR(t *testing.T, s *Scheduler) {
 
 func submitted(id string, reviewID int64, state string) github.Event {
 	return github.Event{DeliveryID: id, RepoID: 12, RepoFullName: "org/repo", PRNumber: 7,
-		EventType: "pull_request_review", Action: "submitted", ReviewID: reviewID, ReviewState: state}
+		EventType: "pull_request_review", Action: "submitted", Sender: member(), ReviewID: reviewID, ReviewState: state}
 }
 
 func inlineFeedback(id string, reviewID, commentID int64) github.Event {
 	return github.Event{DeliveryID: id, RepoID: 12, RepoFullName: "org/repo", PRNumber: 7,
 		EventType: "pull_request_review_comment", Action: "created", ReviewID: reviewID,
-		Comment: &github.Comment{ID: commentID}}
+		Sender: member(), Comment: &github.Comment{ID: commentID}}
 }
 
 type feedbackTurn struct {
@@ -69,7 +70,10 @@ func TestReviewFeedbackAcrossRestart(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "state.db")
 				s, db := openScheduler(t, path)
-				s = New(s.state, config.Config{ReviewCoalesceWindow: test.override})
+				api := testgithub.New(t)
+				api.Config.ReviewCoalesceWindow = test.override
+				gateway := connectors.Gateway{Transport: api}
+				s = NewWithGateway(s.state, api.Config, gateway)
 				seedBotPR(t, s)
 				first, second := submitted("review", 81, test.state), inlineFeedback("inline", 81, 100)
 				if test.inlineFirst {
@@ -92,7 +96,8 @@ func TestReviewFeedbackAcrossRestart(t *testing.T) {
 				}
 				time.Sleep(test.window / 4)
 				s, db = openScheduler(t, path)
-				s = New(s.state, config.Config{ReviewCoalesceWindow: time.Minute})
+				api.Config.ReviewCoalesceWindow = time.Minute
+				s = NewWithGateway(s.state, api.Config, gateway)
 				record(t, s, second)
 				record(t, s, inlineFeedback("more", 81, 101))
 				record(t, s, inlineFeedback("duplicate", 81, 100))
@@ -131,7 +136,8 @@ func TestReviewFeedbackAcrossRestart(t *testing.T) {
 }
 
 func TestSeparateReviewAndStandaloneFeedback(t *testing.T) {
-	s, db := openScheduler(t, filepath.Join(t.TempDir(), "state.db"))
+	s, f := newFixture(t, filepath.Join(t.TempDir(), "state.db"))
+	db := f.db
 	seedBotPR(t, s)
 	execute(t, db, "UPDATE tasks SET state='DORMANT'")
 	if err := s.state.WithTx(t.Context(), func(tx *store.Tx) error {

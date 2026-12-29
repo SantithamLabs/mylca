@@ -16,10 +16,21 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/dkh/mylca/internal/connectors"
 	"github.com/dkh/mylca/internal/github"
 	"github.com/dkh/mylca/internal/scheduler"
 	"github.com/dkh/mylca/internal/store"
+	"github.com/dkh/mylca/internal/testgithub"
 )
+
+func commentScheduler(t *testing.T, state *store.Store) *scheduler.Scheduler {
+	t.Helper()
+	api := testgithub.New(t)
+	api.Config.GitHubBotLogin = testConfig().GitHubBotLogin
+	api.SetRoute("user", `{"login":"dev-helper","id":99}`)
+	api.SetRoute("repositories/123", strings.Replace(testgithub.Upstream, `"id":12`, `"id":123`, 1))
+	return scheduler.NewWithGateway(state, api.Config, connectors.Gateway{Transport: api})
+}
 
 func TestWebhookWakeDrainsPastDeferredWorkflow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -48,7 +59,7 @@ func TestWebhookWakeDrainsPastDeferredWorkflow(t *testing.T) {
 		logger := log.New(io.Discard, "", 0)
 		wake := make(chan struct{}, 1)
 		handler := newPublicHandler(cfg, state.RecordDelivery, wake, logger)
-		owner := scheduler.New(state, cfg)
+		owner := commentScheduler(t, state)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -71,7 +82,7 @@ func TestWebhookWakeDrainsPastDeferredWorkflow(t *testing.T) {
 		post("ignored", "issues", strings.Replace(assignment, "dev-helper", "someone-else", 1))
 		post("mention", "issue_comment", `{
 			"organization":{"id":42},"repository":{"id":123,"full_name":"org/project"},
-			"action":"created","issue":{"number":7,"pull_request":{"url":"https://example.test/pr/7"}},
+			"action":"created","sender":{"login":"maintainer","id":123},"issue":{"number":7,"pull_request":{"url":"https://example.test/pr/7"}},
 			"comment":{"id":51,"body":"@dev-helper please explain"}}`)
 		// A SQLite writer may be sleeping in its busy handler. Wait for the
 		// owner to finish the last buffered wake before checking committed rows.
@@ -130,11 +141,11 @@ func TestWebhookPRComments(t *testing.T) {
 
 	cfg := testConfig()
 	handler := newPublicHandler(cfg, state.RecordDelivery, make(chan struct{}, 1), log.Default())
-	owner := scheduler.New(state, cfg)
+	owner := commentScheduler(t, state)
 	post := func(id, eventType, fields string, want int) {
 		t.Helper()
 		body := fmt.Sprintf(`{"organization":{"id":42},"repository":{"id":123,"full_name":"org/project"},
-			"sender":{"login":"sender"},"action":"created",%s}`, fields)
+			"sender":{"login":"maintainer","id":123},"action":"created",%s}`, fields)
 		req := webhookRequest(id, body)
 		req.Header = webhookHeaders(id, eventType, body)
 		res := httptest.NewRecorder()

@@ -272,7 +272,7 @@ func TestCIResetCycles(t *testing.T) {
 		t.Fatal(ready, err)
 	}
 	human := github.Event{DeliveryID: "human", EventType: "issue_comment", Action: "created", RepoID: 12, RepoFullName: "org/current", PRNumber: 7,
-		Comment: &github.Comment{ID: 99, MentionsBot: true, Author: &github.User{Login: "person", Type: "User"}}}
+		Sender: member(), Comment: &github.Comment{ID: 99, MentionsBot: true, Author: member()}}
 	if _, err := h.store.RecordDelivery(ctx, human, h.Now()); err != nil {
 		t.Fatal(err)
 	}

@@ -43,7 +43,7 @@ func TestDormantFollowupsWaitForDeletionAndAdmission(t *testing.T) {
 			for i, delivery := range []string{"comment-a", "comment-b"} {
 				if _, err := h.store.RecordDelivery(ctx, github.Event{
 					DeliveryID: delivery, EventType: "issue_comment", Action: "created", RepoID: 12, PRNumber: 17,
-					Comment: &github.Comment{ID: int64(i + 10), MentionsBot: true},
+					Sender: member(), Comment: &github.Comment{ID: int64(i + 10), MentionsBot: true},
 				}, h.Now()); err != nil {
 					t.Fatal(err)
 				}

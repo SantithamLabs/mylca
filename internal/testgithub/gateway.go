@@ -21,6 +21,8 @@ const Upstream = `{"id":12,"name":"current","owner":{"type":"Organization","id":
 const Fork = `{"id":44,"name":"current","owner":{"login":"HELPER","id":99},"parent":{"id":12},
 	"visibility":"private","permissions":{"push":true},"default_branch":"trunk"}`
 
+const Member = `{"state":"active","organization":{"id":42},"user":{"login":"maintainer","id":123}}`
+
 // Exercise the real SDK and discovery paths without a network or credentials.
 type Gateway struct {
 	t          *testing.T
@@ -38,7 +40,8 @@ func New(t *testing.T) *Gateway {
 		GitHubBotLogin: "helper", GitHubOrgID: 42, GitHubAPIConnectorID: "oauth-bot", DefaultModel: "configured",
 	}, routes: map[string]string{
 		"list": Discovery, "user": `{"login":"Helper","id":99}`,
-		"repositories/12": Upstream, "repos/helper/current": Fork, "repositories/44": Fork,
+		"orgs/org/memberships/maintainer": Member,
+		"repositories/12":                 Upstream, "repos/helper/current": Fork, "repositories/44": Fork,
 		"repos/org/current/issues/1":               `{"number":1,"assignees":[{"login":"other"},{"login":"HELPER"}]}`,
 		"repos/org/current/issues/2":               `{"number":2,"assignees":[{"login":"helper"}]}`,
 		"repos/HELPER/current/git/ref/heads/trunk": `{"ref":"refs/heads/trunk","object":{"sha":"abc"}}`,

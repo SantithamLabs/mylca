@@ -37,8 +37,12 @@ func assignment(id string, number int) github.Event {
 	return github.Event{
 		DeliveryID: id, EventType: "issues", Action: "assigned",
 		RepoID: 12, RepoFullName: "org/repo", IssueNumber: number, BaseRef: "main",
-		Assignee: &github.User{Login: "helper"},
+		Assignee: &github.User{Login: "helper"}, Sender: member(),
 	}
+}
+
+func member() *github.User {
+	return &github.User{Login: "maintainer", ID: 123, Type: "User"}
 }
 
 func record(t *testing.T, s *Scheduler, event github.Event) {
