@@ -32,15 +32,15 @@ func (a *githubAudit) policies(webhookURL string) {
 			}
 		}
 	}
-	a.add("Organization base permissions", base, "E03-01: Set organization base permissions to No permission.")
-	a.add("Organization private forking", fork, "E03-01: Allow private forks and confirm enterprise policies permit forks into the bot’s personal account.")
+	a.add("Organization base permissions", base, "Set organization base permissions to No permission.")
+	a.add("Organization private forking", fork, "Allow private forks and confirm enterprise policies permit forks into the bot’s personal account.")
 	a.workflowPolicy(prefix, "public", "Organization")
 	a.workflowPolicy(prefix, "private", "Organization")
 	if webhookURL == "" {
-		a.add("Organization webhook", notApplicable, "E03-06: Refresh at handoff with the deployment’s webhook URL.")
+		a.add("Organization webhook", notApplicable, "Refresh at handoff with the deployment’s webhook URL.")
 		return
 	}
-	a.add("Organization webhook", a.webhookPolicy(prefix, webhookURL), "E03-06: Configure one active application/json hook at the handoff URL with exactly the six listed events. Leave unrelated hooks alone.")
+	a.add("Organization webhook", a.webhookPolicy(prefix, webhookURL), "Configure one active application/json hook at the handoff URL with exactly the six listed events. Leave unrelated hooks alone.")
 }
 
 func (a *githubAudit) workflowPolicy(prefix, visibility, label string) {
@@ -59,7 +59,7 @@ func (a *githubAudit) workflowPolicy(prefix, visibility, label string) {
 				status = failed
 			}
 		}
-		a.add(label+" public fork PR approval", status, "E03-01: Require approval for all external contributors. Organization members may bypass approval.")
+		a.add(label+" public fork PR approval", status, "Require approval for all external contributors. Organization members may bypass approval.")
 	case "private":
 		var policy struct {
 			Run      *bool `json:"run_workflows_from_fork_pull_requests"`
@@ -77,7 +77,7 @@ func (a *githubAudit) workflowPolicy(prefix, visibility, label string) {
 				status = passed
 			}
 		}
-		a.add(label+" private fork PR workflows", status, "E03-01: Enable private fork PR workflows, require approval and disable sending write tokens, secrets and variables.")
+		a.add(label+" private fork PR workflows", status, "Enable private fork PR workflows, require approval and disable sending write tokens, secrets and variables.")
 	}
 }
 

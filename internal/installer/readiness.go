@@ -94,10 +94,6 @@ func (s *Server) githubReadiness(ctx context.Context, cfg ValidatedConfig, opera
 	if a.bot.limited || (a.operator != nil && a.operator.limited) || ctx.Err() != nil {
 		a.add("Audit coverage", unverifiable, "GitHub rate limit or audit timeout reached. Retry later to check remaining settings.")
 	}
-	a.add("E03-01 · Organization access", unverifiable, "Confirm enterprise and SSO policies permit Fly OAuth and the classic PAT. Check PAT expiry and compare visible repositories with intended grants; public visibility is not enrollment.")
-	a.add("E03-01 · Workflow review", unverifiable, "Inspect non-default bases and unprivileged pull_request jobs. Withhold write tokens, secrets and variables. Organization members can trigger public workflows without approval.")
-	a.add("E03-01 · Live onboarding", unverifiable, "Test assignment, matching private and public forks, rename and revocation. Confirm the bot cannot push upstream or merge. Shared Connectors can expose private data to public PR code.")
-	a.add("E03-06 · Signed delivery", unverifiable, "Verify the webhook secret with a signed delivery (202), redelivery (200, one inbox row), wrong organization (200, ignored) and bad signature (401).")
 	report := readinessReport{Checks: a.checks}
 	redactor := NewRedactor(cfg.Secrets()...)
 	redactor.Add(operator)

@@ -59,9 +59,9 @@ func (a *githubAudit) repositories() {
 	case !complete:
 		a.add(name, unverifiable, "Refresh after checking bot access and organization identity. The grant list may be incomplete.")
 	case count == 0:
-		a.add(name, notApplicable, "No organization grants found. Grant Read when onboarding an upstream (E03-01).")
+		a.add(name, notApplicable, "No organization grants found. Grant Read when onboarding an upstream.")
 	default:
-		a.add(name, passed, "Compare discovered grants with intended upstreams (E03-01).")
+		a.add(name, passed, "Compare discovered grants with intended upstreams.")
 	}
 }
 
@@ -76,7 +76,7 @@ func (a *githubAudit) upstream(repo auditRepository) {
 	case p.Pull != nil && p.Push != nil:
 		access = passed
 	}
-	a.add(fullName+" bot access", access, "Grant the bot Read only; remove inherited write or merge access (E03-01).")
+	a.add(fullName+" bot access", access, "Grant the bot Read only; remove inherited write or merge access.")
 
 	visibility := passed
 	switch repo.Visibility {
@@ -87,7 +87,7 @@ func (a *githubAudit) upstream(repo auditRepository) {
 	default:
 		visibility = failed
 	}
-	a.add(fullName+" visibility", visibility, "Use public or private upstreams only. Public fork pushes are immediately public (E03-01).")
+	a.add(fullName+" visibility", visibility, "Use public or private upstreams only. Public fork pushes are immediately public.")
 	if repo.Visibility == "private" {
 		allowed := repo.AllowForking
 		for _, client := range []*auditClient{a.bot, a.operator} {
@@ -106,7 +106,7 @@ func (a *githubAudit) upstream(repo auditRepository) {
 				status = failed
 			}
 		}
-		a.add(fullName+" private forking", status, "Allow private forks into the bot's personal namespace; check enterprise overrides (E03-01).")
+		a.add(fullName+" private forking", status, "Allow private forks into the bot's personal namespace; check enterprise overrides.")
 	}
 	a.defaultChecks(path, fullName, repo.DefaultBranch)
 	a.botFork(repo)
@@ -178,7 +178,7 @@ func auditActiveChecks(client *auditClient, path string) (bool, bool) {
 // A missing classic policy is conclusive only if rules were also enumerated.
 func (a *githubAudit) defaultChecks(path, fullName, branch string) {
 	name := fullName + " default branch required checks"
-	const guidance = "Require status checks via an active ruleset or branch protection. Review other PR bases separately (E03-01)."
+	const guidance = "Require status checks via an active ruleset or branch protection. Review other PR bases separately."
 	if branch == "" || branch == "." || branch == ".." {
 		a.add(name, unverifiable, guidance)
 		return
@@ -187,7 +187,7 @@ func (a *githubAudit) defaultChecks(path, fullName, branch string) {
 	rulesPath := path + "/rules/branches/" + branch
 	found, botComplete := auditActiveChecks(a.bot, rulesPath)
 	if !botComplete {
-		a.add(fullName+" bot check visibility", unverifiable, "Verify the bot can read all active rules on the default branch (E03-01).")
+		a.add(fullName+" bot check visibility", unverifiable, "Verify the bot can read all active rules on the default branch.")
 		complete := false
 		if a.operator != nil {
 			found, complete = auditActiveChecks(a.operator, rulesPath)
@@ -218,7 +218,7 @@ func (a *githubAudit) defaultChecks(path, fullName, branch string) {
 		if code, _ := a.operator.get(branchPath+"/protection", &policy); code == http.StatusOK {
 			status = policy.status()
 			if status == passed && botComplete {
-				a.add(fullName+" bot check visibility", unverifiable, "Only the operator confirmed protection. Verify bot visibility on a live PR (E03-01).")
+				a.add(fullName+" bot check visibility", unverifiable, "Only the operator confirmed protection. Verify bot visibility on a live PR.")
 			}
 		}
 	}
@@ -230,7 +230,7 @@ func (a *githubAudit) botFork(up auditRepository) {
 	path := "/repos/" + fullName
 	var fork auditRepository
 	if code, _ := a.bot.get(path, &fork); code != http.StatusOK {
-		a.add(fullName+" fork", unverifiable, "Fork absent or inaccessible. Verify after the first assignment; no fork is needed to install (E03-01).")
+		a.add(fullName+" fork", unverifiable, "Fork absent or inaccessible. Verify after the first assignment; no fork is needed to install.")
 		return
 	}
 	status := unverifiable
@@ -246,7 +246,7 @@ func (a *githubAudit) botFork(up auditRepository) {
 		fork.Visibility != "" && fork.Permissions.Push != nil && (up.Visibility == "public" || up.Visibility == "private"):
 		status = passed
 	}
-	a.add(fullName+" fork", status, "Verify bot ownership, the original parent, matching visibility and bot write access (E03-01).")
+	a.add(fullName+" fork", status, "Verify bot ownership, the original parent, matching visibility and bot write access.")
 
 	status = unverifiable
 	for _, client := range []*auditClient{a.bot, a.operator} {
@@ -262,5 +262,5 @@ func (a *githubAudit) botFork(up auditRepository) {
 			break
 		}
 	}
-	a.add(fullName+" fork Actions", status, "Disable GitHub Actions on the bot fork (E03-01).")
+	a.add(fullName+" fork Actions", status, "Disable GitHub Actions on the bot fork.")
 }
