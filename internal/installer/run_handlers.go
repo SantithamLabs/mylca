@@ -9,12 +9,12 @@ import (
 )
 
 func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
-	var in InstallConfig
+	var in auditRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&in); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
-	validated, fieldErrs := ValidateInstallConfig(in)
+	validated, fieldErrs := ValidateInstallConfig(in.InstallConfig)
 	if len(fieldErrs) > 0 {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
 			"valid":        false,
@@ -33,6 +33,14 @@ func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
 	adminToken := bareFlyToken(cred.Token)
 	if adminToken != "" && bareFlyToken(validated.Raw.FlyBillingToken) == adminToken {
 		writeJSONError(w, http.StatusUnprocessableEntity, "use a separate read-only billing token, not the Fly admin token")
+		return
+	}
+	// A direct start or an edited form must not bypass the readiness gate.
+	report := s.githubReadiness(r.Context(), validated, in.OperatorToken, "")
+	if report.Blocked {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error": "Resolve the GitHub readiness issues and rerun preflight.", "github": report,
+		})
 		return
 	}
 	snap, err := s.engine.Start(validated, client, cred.Token, adminToken)

@@ -2,9 +2,11 @@ package installer
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,16 +50,7 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 	}))
 	defer gqlServer.Close()
 
-	// Mock GitHub API for bot PAT verification.
-	ghServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/user" || r.Header.Get("Authorization") != "token ghp_super_secret_pat_123" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("X-OAuth-Scopes", "repo, workflow")
-		_ = json.NewEncoder(w).Encode(map[string]string{"login": "mylca-bot"})
-	}))
-	defer ghServer.Close()
+	ghServer := readyGitHub(t)
 
 	// Stateful mock Sprites 2 control-plane.
 	var mu sync.Mutex
@@ -73,6 +66,11 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 	}
 
 	spritesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || bytes.Contains(body, []byte(auditOperator)) || strings.Contains(r.Header.Get("Authorization"), auditOperator) {
+			t.Error("operator credential reached Sprites or unreadable request")
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		mu.Lock()
 		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -277,14 +275,19 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 	cfg.PromptsDir = "../../deploy/prompts"
 	cfg.GlueRouterBinaryPath = "e2e_test.go"
 	cfg.WorkerSidecarBinaryPath = "e2e_test.go"
-	pfResp := postJSON("/api/preflight", cfg)
+	in := auditRequest{InstallConfig: cfg, OperatorToken: auditOperator}
+	pfResp := postJSON("/api/preflight", in)
 	if pfResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST /api/preflight = %d, want 200", pfResp.StatusCode)
+	}
+	pfBody, _ := io.ReadAll(pfResp.Body)
+	if bytes.Contains(pfBody, []byte(auditOperator)) || !bytes.Contains(pfBody, []byte(`"name":"Organization base permissions","status":"passed"`)) {
+		t.Fatal("missing privileged preflight check or leaked operator credential")
 	}
 	pfResp.Body.Close()
 
 	// 3. Start run -> first verify step fails, disposable Worker MUST still be destroyed.
-	startResp := postJSON("/api/runs", cfg)
+	startResp := postJSON("/api/runs", in)
 	if startResp.StatusCode != http.StatusAccepted {
 		t.Fatalf("POST /api/runs = %d, want 202", startResp.StatusCode)
 	}
@@ -325,6 +328,9 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 	scanner := bufio.NewScanner(sseResp.Body)
 	for scanner.Scan() {
 		line := scanner.Text()
+		if strings.Contains(line, auditOperator) {
+			t.Fatal("operator token leaked in SSE")
+		}
 		if strings.HasPrefix(line, "data: ") {
 			var ev ProgressEvent
 			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err == nil {
@@ -346,12 +352,30 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 		t.Fatalf("unexpected artifacts: %+v", finalSnap.Artifacts)
 	}
 
+	// No hook exists yet. A refresh checks the deployment without changing its success.
+	handoff := postJSON("/api/runs/"+runSnap.ID+"/github-readiness", map[string]string{"github_operator_token": auditOperator})
+	defer handoff.Body.Close()
+	var report readinessReport
+	if err := json.NewDecoder(handoff.Body).Decode(&report); err != nil || handoff.StatusCode != http.StatusOK {
+		t.Fatalf("handoff refresh: %d %v", handoff.StatusCode, err)
+	}
+	var missingHook bool
+	for _, check := range report.Checks {
+		if check.Name == "Organization webhook" && check.Status == failed {
+			missingHook = true
+		}
+	}
+	if !missingHook {
+		t.Fatal("missing hook was not detected at handoff")
+	}
+
 	// Verify no secrets leaked anywhere in final snapshot.
 	rawFinal, _ := json.Marshal(finalSnap)
 	for _, secret := range []string{
 		"fm2_e2e_flyctl_token",
 		"spr_scoped_e2e_secret",
 		"gateway-private-field",
+		auditOperator,
 		cfg.GitHubPAT,
 		cfg.GitHubWebhookSecret,
 		"AIza-secret-gemini-key",

@@ -38,6 +38,7 @@ type PreflightPlan struct {
 	HasConflicts bool            `json:"has_conflicts"`
 	Items        []PreflightItem `json:"items"`
 	Summary      ConfigSummary   `json:"summary"`
+	GitHub       readinessReport `json:"github"`
 }
 
 var requiredGrantNames = []string{
@@ -265,12 +266,12 @@ func isGitHubCustomAPIConnection(c spritesdk.Connection) bool {
 }
 
 func (s *Server) handlePreflight(w http.ResponseWriter, r *http.Request) {
-	var in InstallConfig
+	var in auditRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&in); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
-	validated, fieldErrs := ValidateInstallConfig(in)
+	validated, fieldErrs := ValidateInstallConfig(in.InstallConfig)
 	if len(fieldErrs) > 0 {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
 			"valid":        false,
@@ -295,6 +296,8 @@ func (s *Server) handlePreflight(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	plan.GitHub = s.githubReadiness(r.Context(), validated, in.OperatorToken, "")
+	plan.HasConflicts = plan.HasConflicts || plan.GitHub.Blocked
 	writeJSON(w, http.StatusOK, map[string]any{
 		"valid": true,
 		"plan":  plan,

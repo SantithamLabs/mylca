@@ -28,7 +28,7 @@ func TestEncodeGitBasicCredentialHasNoTrailingNewline(t *testing.T) {
 func TestVerifyGitHubPATChecksOwnerAndScopes(t *testing.T) {
 	t.Run("accepts matching owner with repo and workflow scopes", func(t *testing.T) {
 		gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/user" || r.Header.Get("Authorization") != "token ghp_ok" {
+			if r.URL.Path != "/user" || r.Header.Get("Authorization") != "Bearer ghp_ok" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
@@ -53,7 +53,7 @@ func TestVerifyGitHubPATChecksOwnerAndScopes(t *testing.T) {
 		}))
 		defer gh.Close()
 
-		if _, err := VerifyGitHubPAT(context.Background(), gh.Client(), gh.URL, "ghp_wrong", "mylca-bot"); err == nil || !strings.Contains(err.Error(), "wrong-user") {
+		if _, err := VerifyGitHubPAT(context.Background(), gh.Client(), gh.URL, "ghp_wrong", "mylca-bot"); err == nil || !strings.Contains(err.Error(), "owner") {
 			t.Fatalf("expected owner mismatch error, got %v", err)
 		}
 	})
@@ -96,8 +96,8 @@ func TestProvisionConnectorsStepIdempotencyAndPolicies(t *testing.T) {
 			}
 			if existingCustom {
 				conns = append(conns, map[string]any{
-					"id":           "conn_git_1",
-					"provider":     "custom_api",
+					"id":            "conn_git_1",
+					"provider":      "custom_api",
 					"provider_info": map[string]any{"base_api_url": "https://github.com"},
 				})
 			}

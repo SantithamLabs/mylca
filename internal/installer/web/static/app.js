@@ -56,7 +56,7 @@
     }
     el.hidden = false;
     el.textContent = message;
-    el.className = `banner ${kind === "error" ? "is-error" : "is-success"}`;
+    el.className = `banner is-${kind}`;
   }
 
   // Navigation
@@ -284,32 +284,46 @@
     });
   }
 
-  function renderPreflight(plan) {
-    const list = document.getElementById("preflight-items");
-    const startBtn = document.getElementById("btn-start-install");
-    list.innerHTML = "";
-    (plan.items || []).forEach((item) => {
+  function auditConfig() {
+    return { ...collectConfig(), github_operator_token: document.getElementById("cfg-gh-operator").value };
+  }
+
+  function renderChecks(id, checks) {
+    const list = document.getElementById(id);
+    list.replaceChildren();
+    checks.forEach(({ name, status, guidance }) => {
       const row = document.createElement("div");
       row.className = "preflight-item";
       const left = document.createElement("div");
       const title = document.createElement("strong");
-      title.textContent = `${item.kind}: ${item.name}`;
+      title.textContent = name;
       const detail = document.createElement("div");
       detail.className = "muted";
-      detail.textContent = item.detail;
+      detail.textContent = guidance;
       left.append(title, detail);
 
       const badge = document.createElement("span");
-      badge.className = `badge badge-${item.action}`;
-      badge.textContent = item.action;
+      badge.className = `badge badge-${status.replaceAll(" ", "-")}`;
+      badge.textContent = status;
       row.append(left, badge);
       list.appendChild(row);
     });
+  }
+
+  function renderPreflight(plan) {
+    const startBtn = document.getElementById("btn-start-install");
+    renderChecks("github-checks", plan.github.checks);
+    renderChecks("preflight-items", plan.items.map((item) => ({
+      name: `${item.kind}: ${item.name}`, status: item.action, guidance: item.detail,
+    })));
     if (plan.has_conflicts) {
       showBanner("preflight-banner", "Resolve highlighted conflicts before starting installation.", "error");
       if (startBtn) startBtn.disabled = true;
     } else {
-      showBanner("preflight-banner", `Preflight passed for organization ${plan.organization}.`, "success");
+      const review = plan.github.checks.some((c) => c.status === "unverifiable");
+      showBanner("preflight-banner", review
+        ? "No blocking conflicts. GitHub settings still need manual review."
+        : `Preflight passed for organization ${plan.organization}.`, review ? "warning" : "success");
       if (startBtn) startBtn.disabled = false;
     }
   }
@@ -335,16 +349,23 @@
     });
   }
 
+  const btnStartInstall = document.getElementById("btn-start-install");
   const configForm = document.getElementById("install-config-form");
   if (configForm) {
+    configForm.addEventListener("input", () => { btnStartInstall.disabled = true; });
     configForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       renderFieldErrors({});
+      const submit = document.getElementById("btn-run-preflight");
+      submit.disabled = true;
+      btnStartInstall.disabled = true;
+      showBanner("config-banner", "Checking GitHub access, policies and Fly resources…", "warning");
       try {
         const res = await fetchJSON("/api/preflight", {
           method: "POST",
-          body: JSON.stringify(collectConfig()),
+          body: JSON.stringify(auditConfig()),
         });
+        showBanner("config-banner", "");
         renderPreflight(res.plan);
         activateSection("preflight");
       } catch (err) {
@@ -354,6 +375,8 @@
         } else {
           showBanner("config-banner", err.message, "error");
         }
+      } finally {
+        submit.disabled = false;
       }
     });
   }
@@ -472,19 +495,24 @@
     });
   }
 
-  const btnStartInstall = document.getElementById("btn-start-install");
   if (btnStartInstall) {
     btnStartInstall.addEventListener("click", async () => {
+      btnStartInstall.disabled = true;
+      showBanner("preflight-banner", "Rechecking GitHub readiness…", "warning");
       try {
         const snap = await fetchJSON("/api/runs", {
           method: "POST",
-          body: JSON.stringify(collectConfig()),
+          body: JSON.stringify(auditConfig()),
         });
+        document.getElementById("cfg-gh-operator").value = "";
+        showBanner("preflight-banner", "");
         activeRunID = snap.id;
         renderRunSnapshot(snap);
         activateSection("progress");
         connectRunStream(snap.id);
       } catch (err) {
+        if (err.data?.github) renderChecks("github-checks", err.data.github.checks);
+        else btnStartInstall.disabled = false;
         showBanner("preflight-banner", err.message, "error");
       }
     });
@@ -527,6 +555,7 @@
     if (emptyEl) emptyEl.hidden = true;
     contentEl.hidden = false;
     if (webhookEl) webhookEl.textContent = snap.artifacts.webhook_url || "";
+    document.getElementById("handoff-github-checks").replaceChildren();
     if (checksEl) {
       checksEl.innerHTML = "";
       (snap.artifacts.verification_checks || []).forEach((chk) => {
@@ -539,6 +568,26 @@
       manifestEl.textContent = JSON.stringify(snap.artifacts, null, 2);
     }
   }
+
+  const refreshGitHub = document.getElementById("btn-refresh-github");
+  refreshGitHub.addEventListener("click", async () => {
+    const run = activeRunID;
+    const input = document.getElementById("handoff-gh-operator");
+    const list = document.getElementById("handoff-github-checks");
+    refreshGitHub.disabled = true;
+    list.textContent = "Checking GitHub…";
+    try {
+      const report = await fetchJSON(`/api/runs/${encodeURIComponent(run)}/github-readiness`, {
+        method: "POST", body: JSON.stringify({ github_operator_token: input.value }),
+      });
+      if (activeRunID === run) renderChecks(list.id, report.checks);
+    } catch (err) {
+      list.textContent = err.message;
+    } finally {
+      input.value = "";
+      refreshGitHub.disabled = false;
+    }
+  });
 
   const btnCopyManifest = document.getElementById("btn-copy-manifest");
   if (btnCopyManifest) {

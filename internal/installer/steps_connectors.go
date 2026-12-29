@@ -3,10 +3,8 @@ package installer
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -24,46 +22,26 @@ type GitHubPATInfo struct {
 	Scopes []string
 }
 
-// VerifyGitHubPAT checks outside any Sprite that the supplied classic PAT belongs
-// to expectedBotLogin and has the required `repo` and `workflow` scopes.
-func VerifyGitHubPAT(ctx context.Context, httpClient *http.Client, apiBaseURL, pat, expectedBotLogin string) (GitHubPATInfo, error) {
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
-	base := strings.TrimRight(strings.TrimSpace(apiBaseURL), "/")
-	if base == "" {
-		base = DefaultGitHubAPIBaseURL
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/user", nil)
-	if err != nil {
-		return GitHubPATInfo{}, err
-	}
-	req.Header.Set("Authorization", "token "+pat)
-	req.Header.Set("Accept", "application/vnd.github+json")
+var errPATUnavailable = errors.New("could not verify GitHub PAT identity and scopes")
 
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return GitHubPATInfo{}, fmt.Errorf("verify GitHub PAT against %s: %w", base, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+// VerifyGitHubPAT requires the dedicated bot's exact classic PAT scopes.
+func VerifyGitHubPAT(ctx context.Context, httpClient *http.Client, apiBaseURL, pat, expectedBotLogin string) (GitHubPATInfo, error) {
+	return newAuditClient(ctx, httpClient, apiBaseURL, pat).verifyPAT(expectedBotLogin)
+}
+
+func (c *auditClient) verifyPAT(expectedBotLogin string) (GitHubPATInfo, error) {
+	var user struct{ Login string }
+	status, headers := c.read("/user", &user)
+	if status == http.StatusUnauthorized {
 		return GitHubPATInfo{}, errors.New("GitHub PAT was rejected by GitHub API")
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return GitHubPATInfo{}, fmt.Errorf("GitHub API /user returned HTTP %d", resp.StatusCode)
+	if status != http.StatusOK || user.Login == "" || headers.Values("X-OAuth-Scopes") == nil {
+		return GitHubPATInfo{}, errPATUnavailable
 	}
-
-	var user struct {
-		Login string `json:"login"`
+	if !strings.EqualFold(user.Login, expectedBotLogin) {
+		return GitHubPATInfo{}, errors.New("GitHub PAT owner does not match the configured bot")
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&user); err != nil {
-		return GitHubPATInfo{}, fmt.Errorf("decode GitHub /user response: %w", err)
-	}
-	if !strings.EqualFold(strings.TrimSpace(user.Login), strings.TrimSpace(expectedBotLogin)) {
-		return GitHubPATInfo{}, fmt.Errorf("GitHub PAT belongs to %q, expected bot login %q", user.Login, expectedBotLogin)
-	}
-
-	rawScopes := resp.Header.Get("X-OAuth-Scopes")
+	rawScopes := strings.Join(headers.Values("X-OAuth-Scopes"), ",")
 	var scopes []string
 	scopeSet := make(map[string]bool)
 	for _, part := range strings.Split(rawScopes, ",") {
@@ -73,8 +51,8 @@ func VerifyGitHubPAT(ctx context.Context, httpClient *http.Client, apiBaseURL, p
 			scopeSet[s] = true
 		}
 	}
-	if !scopeSet["repo"] || !scopeSet["workflow"] {
-		return GitHubPATInfo{}, fmt.Errorf("GitHub PAT must include both 'repo' and 'workflow' scopes (got: %q)", rawScopes)
+	if len(scopeSet) != 2 || !scopeSet["repo"] || !scopeSet["workflow"] {
+		return GitHubPATInfo{}, errors.New("GitHub PAT must have exactly the 'repo' and 'workflow' scopes")
 	}
 	return GitHubPATInfo{
 		Login:  user.Login,

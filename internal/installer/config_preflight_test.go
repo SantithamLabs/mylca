@@ -103,9 +103,10 @@ func TestPreflightClassificationAndSecretMasking(t *testing.T) {
 	defer spritesServer.Close()
 
 	srv, err := NewServer(Options{
-		Port:           8090,
-		CSRFToken:      "csrf-preflight",
-		SpritesBaseURL: spritesServer.URL,
+		Port:             8090,
+		CSRFToken:        "csrf-preflight",
+		GitHubAPIBaseURL: readyGitHub(t).URL,
+		SpritesBaseURL:   spritesServer.URL,
 		CredentialDetector: CredentialDetector{
 			LookupEnv: func(k string) (string, bool) {
 				if k == "FLY_API_TOKEN" {

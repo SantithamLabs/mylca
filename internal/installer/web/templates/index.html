@@ -164,6 +164,11 @@
                     <input type="password" name="github_pat" id="cfg-gh-pat" placeholder="ghp_…" autocomplete="off" required>
                     <span class="field-error" data-error-for="github_pat"></span>
                   </label>
+                  <label class="field">
+                    <span>GitHub operator token (optional, read-only)</span>
+                    <input type="password" id="cfg-gh-operator" autocomplete="off">
+                    <span class="muted">For policy checks only. Use a separate operator credential, never the bot PAT. Not sent to Fly.</span>
+                  </label>
                 </div>
               </fieldset>
 
@@ -259,6 +264,10 @@
           </div>
           <div class="panel-body">
             <div id="preflight-banner" class="banner" hidden></div>
+            <h3>GitHub readiness</h3>
+            <p class="muted">Resolve failures before installing. Review unverifiable settings in GitHub before granting access. These checks do not change GitHub.</p>
+            <div id="github-checks" class="preflight-list" aria-live="polite"></div>
+            <h3>Fly.io changes</h3>
             <div id="preflight-items" class="preflight-list">
               <p class="slot-hint">Complete Configuration and run Preflight Check to inspect planned Fly.io changes.</p>
             </div>
@@ -311,6 +320,18 @@
                 <p><strong>Content type:</strong> <code>application/json</code> · Use the <code>GITHUB_WEBHOOK_SECRET</code> you configured.</p>
                 <p><strong>Required events (6):</strong> <code>issues</code>, <code>issue_comment</code>, <code>pull_request</code>, <code>pull_request_review</code>, <code>pull_request_review_comment</code>, <code>workflow_run</code>. Leave <em>Check suites</em> disabled.</p>
                 <p class="muted">To onboard any public or private organization repository, grant the bot account <strong>Read</strong> access on GitHub — no Connector edits or router restart required.</p>
+              </div>
+              <div class="subcard stack-top">
+                <h3>Refresh GitHub readiness</h3>
+                <p class="muted">After configuring the hook, check the deployed URL and current policies. This does not rerun installation or send test deliveries.</p>
+                <label class="field">
+                  <span>GitHub operator token (optional, required to inspect hooks)</span>
+                  <input type="password" id="handoff-gh-operator" autocomplete="off">
+                </label>
+                <div class="actions-bar">
+                  <button type="button" class="btn btn-secondary" id="btn-refresh-github">Refresh GitHub checks</button>
+                </div>
+                <div id="handoff-github-checks" class="preflight-list" aria-live="polite"></div>
               </div>
               <div class="subcard stack-top">
                 <h3>Smoke Verification Checks</h3>

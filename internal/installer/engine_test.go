@@ -165,8 +165,9 @@ func TestEngineSingleRunConcurrencyAndCancellation(t *testing.T) {
 
 func TestSSEStreamAndReconnectSnapshotReplay(t *testing.T) {
 	srv, err := NewServer(Options{
-		Port:      0,
-		CSRFToken: "csrf-sse",
+		Port:             0,
+		CSRFToken:        "csrf-sse",
+		GitHubAPIBaseURL: readyGitHub(t).URL,
 		CredentialDetector: CredentialDetector{
 			LookupEnv: func(k string) (string, bool) {
 				if k == "FLY_API_TOKEN" {

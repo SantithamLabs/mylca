@@ -182,6 +182,18 @@ Set `FLY_BILLING_URL` to the selected organization's usage endpoint and, if need
 
 Verification checks Connector isolation, private routes, loopback Agent Server access, sandboxed Nix builds, HTTPS and host egress policy. The orchestrator destroys the disposable Worker even after a failed check. If its destroy grant fails, remove the named Worker manually before retrying.
 
+### GitHub readiness
+
+Preflight checks the bot's classic PAT (exactly `repo` and `workflow`), canonical organization login and numeric ID, repositories visible to the bot, upstream permissions, default-branch checks and existing forks. It repeats these checks before provisioning. A failed check or unconfirmed identity blocks installation. **Unverifiable** means review the setting in GitHub; it is not a pass. **Not applicable** includes checks that must wait for deployment.
+
+For organization and repository policies, supply a separate operator token with read access to organization and repository administration, Actions settings and organization webhooks. The installer makes only GitHub GET requests with this credential; it is not saved in run state or sent to Fly. Leave it blank to review privileged settings manually. Never give the bot administrator permissions.
+
+Set organization base permissions to **No permission**, allow private forks into the bot's personal account and grant **Read** only on intended upstreams. Review enterprise, SSO, OAuth and classic PAT restrictions. Require approval for all external contributors on public repositories and for private fork PR workflows. Keep write tokens, secrets and variables out of unprivileged `pull_request` jobs; disable Actions on bot forks. Inspect non-default PR bases separately.
+
+After setting up the signed organization webhook, use **Refresh GitHub checks** in Verification Summary with the operator token. It checks the actual deployment URL, JSON content type, activation and subscriptions without sending deliveries. Verify signing and deduplication separately with live delivery and redelivery. Test assignment, rename and access revocation on both public and private repositories.
+
+### Local Fly authentication
+
 The installer checks `FLY_API_TOKEN` first, then the saved login in `~/.fly/config.yml`. It never creates a token during discovery. To use a short-lived organization token instead, run this before launching the installer, replacing `ORG` with your organization slug:
 
 ```sh

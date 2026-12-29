@@ -392,6 +392,22 @@ func (e *Engine) Get(runID string) (RunSnapshot, bool) {
 	return mr.snapshotLocked(e.now().UTC()), true
 }
 
+func (e *Engine) handoffConfig(runID string) (ValidatedConfig, string, bool) {
+	e.mu.Lock()
+	mr := e.runs[runID]
+	e.mu.Unlock()
+	if mr == nil {
+		return ValidatedConfig{}, "", false
+	}
+	mr.mu.Lock()
+	defer mr.mu.Unlock()
+	if mr.status != RunSucceeded {
+		return ValidatedConfig{}, "", false
+	}
+	url := mr.state.Artifacts().WebhookURL
+	return mr.state.Config, url, url != ""
+}
+
 // Cancel cancels an active provisioning run.
 func (e *Engine) Cancel(runID string) error {
 	e.mu.Lock()

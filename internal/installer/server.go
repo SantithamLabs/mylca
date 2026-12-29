@@ -204,13 +204,15 @@ func (l *Lifecycle) Status() (shuttingDown bool, activeRun bool, activeStep stri
 
 // Server serves the local-only mylca installer web application.
 type Server struct {
-	csrfToken string
-	logger    *log.Logger
-	tmpl      *template.Template
-	staticFS  fs.FS
-	lifecycle *Lifecycle
-	auth      *authSession
-	engine    *Engine
+	csrfToken  string
+	logger     *log.Logger
+	tmpl       *template.Template
+	staticFS   fs.FS
+	lifecycle  *Lifecycle
+	auth       *authSession
+	engine     *Engine
+	githubBase string
+	githubHTTP *http.Client
 
 	mu         sync.RWMutex
 	port       int
@@ -253,14 +255,16 @@ func NewServer(opts Options) (*Server, error) {
 		}
 	}
 	s := &Server{
-		csrfToken: token,
-		logger:    logger,
-		tmpl:      tmpl,
-		staticFS:  staticFS,
-		lifecycle: lifecycle,
-		auth:      newAuthSession(opts),
-		engine:    NewEngine(lifecycle, stepFactory),
-		port:      opts.Port,
+		csrfToken:  token,
+		logger:     logger,
+		tmpl:       tmpl,
+		staticFS:   staticFS,
+		lifecycle:  lifecycle,
+		auth:       newAuthSession(opts),
+		engine:     NewEngine(lifecycle, stepFactory),
+		githubBase: opts.GitHubAPIBaseURL,
+		githubHTTP: opts.HTTPClient,
+		port:       opts.Port,
 	}
 
 	mux := http.NewServeMux()
@@ -277,6 +281,7 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("POST /api/preflight", s.handlePreflight)
 	mux.HandleFunc("POST /api/runs", s.handleStartRun)
 	mux.HandleFunc("GET /api/runs/{id}", s.handleGetRun)
+	mux.HandleFunc("POST /api/runs/{id}/github-readiness", s.handleReadiness)
 	mux.HandleFunc("POST /api/runs/{id}/cancel", s.handleCancelRun)
 	mux.HandleFunc("POST /api/runs/{id}/retry", s.handleRetryRun)
 	mux.HandleFunc("GET /api/runs/{id}/events", s.handleRunEvents)

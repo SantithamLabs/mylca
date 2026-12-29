@@ -384,7 +384,11 @@ body {
 .badge-conflict { color: var(--error); border-color: var(--error); }
 .badge-pending { color: var(--muted); }
 .badge-running { color: var(--accent); border-color: var(--accent); }
-.badge-succeeded { color: var(--success); border-color: var(--success); }
+.badge-succeeded, .badge-passed { color: var(--success); border-color: var(--success); }
+.badge-unverifiable, .banner.is-warning { color: var(--warning); border-color: var(--warning); }
+.badge-not-applicable { color: var(--muted); }
+.preflight-item > div { overflow-wrap: anywhere; }
+.preflight-item .badge { flex-shrink: 0; }
 .badge-failed { color: var(--error); border-color: var(--error); }
 .badge-skipped { color: var(--warning); border-color: var(--warning); }
 
