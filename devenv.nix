@@ -30,6 +30,7 @@ in
   packages = with pkgs; [
     go
     flyctl
+    gopls
     gh
     git
     python313
