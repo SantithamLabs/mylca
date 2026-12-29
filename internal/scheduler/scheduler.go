@@ -185,34 +185,97 @@ func (s *Scheduler) Drain(ctx context.Context) error {
 	return err
 }
 
+func (s *Scheduler) acquireOwner(ctx context.Context) (func(), error) {
+	select {
+	case s.active <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	unlock, err := s.state.LockScheduler(ctx)
+	if err != nil {
+		<-s.active
+		return nil, err
+	}
+	var handle *lease.Handle
+	if s.leases != nil {
+		handle, _ = s.leases.Acquire(ctx)
+	}
+	return func() {
+		defer func() { <-s.active }()
+		defer unlock()
+		if handle != nil {
+			releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = handle.Release(releaseCtx)
+		}
+	}, nil
+}
+
 // Timer passes only revisit assignments waiting for a fork and due admission retries.
 // Failed and deliberately deferred rows get one attempt per external wake or sweep.
 func (s *Scheduler) drain(ctx context.Context, round int, sweep bool) (time.Time, error) {
-	select {
-	case s.active <- struct{}{}:
-		defer func() { <-s.active }()
-	case <-ctx.Done():
-		return time.Time{}, ctx.Err()
+	release, err := s.acquireOwner(ctx)
+	if err != nil {
+		return time.Time{}, err
 	}
+	defer release()
 
-	if s.leases != nil {
-		handle, err := s.leases.Acquire(ctx)
-		if err == nil {
-			defer func() { _ = handle.Release(context.Background()) }()
-		}
-	}
-
+	var failures []error
+	end := int64(-1)
 	if sweep {
 		if err := s.state.ScheduleCI(ctx, s.now()); err != nil {
-			return time.Time{}, err
+			failures = append(failures, err)
+		}
+		end, err = s.state.PendingInboxEnd(ctx)
+		if err != nil {
+			failures = append(failures, err)
+			end = 0
 		}
 	}
-	var cursor int64
+	next, err := s.drainInboxLocked(ctx, round, 0, end)
+	if err != nil {
+		failures = append(failures, err)
+	}
+
+	if s.admitEnabled {
+		for _, turnID := range s.takePendingNotifies() {
+			if _, err := s.reconcileTurnResultLocked(ctx, turnID); err != nil {
+				failures = append(failures, err)
+			}
+		}
+		if err := s.recoverLocked(ctx); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	if sweep {
+		// Recovery records new push reconciliations durably. Visit newly
+		// appended entries without repeating earlier inbox work.
+		if ciEnd, err := s.state.PendingInboxEnd(ctx); err != nil {
+			failures = append(failures, err)
+		} else if _, err := s.drainInboxLocked(ctx, 0, end, ciEnd); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	if s.admitEnabled {
+		if err := s.reconcileWorkersLocked(ctx, sweep); err != nil {
+			failures = append(failures, err)
+		}
+		admitNext, err := s.admitLocked(ctx, sweep)
+		if err != nil {
+			failures = append(failures, err)
+		}
+		next = earliestTime(next, admitNext)
+	}
+	return next, errors.Join(failures...)
+}
+
+// An end of -1 drains until idle; a sweep uses a finite inbox snapshot.
+func (s *Scheduler) drainInboxLocked(ctx context.Context, round int, cursor, end int64) (time.Time, error) {
 	var next time.Time
 	var failures []error
-	for {
+	for end < 0 || cursor < end {
 		d, err := s.state.NextPending(ctx, cursor)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) || end >= 0 && d.Sequence > end {
 			break
 		}
 		if err != nil {
@@ -239,24 +302,6 @@ func (s *Scheduler) drain(ctx context.Context, round int, sweep bool) (time.Time
 		}
 		if assignment && !retryAt.IsZero() && (next.IsZero() || retryAt.Before(next)) {
 			next = retryAt
-		}
-	}
-
-	if s.admitEnabled {
-		for _, turnID := range s.takePendingNotifies() {
-			if _, err := s.reconcileTurnResultLocked(ctx, turnID); err != nil {
-				failures = append(failures, err)
-			}
-		}
-		if err := s.recoverLocked(ctx, sweep); err != nil {
-			failures = append(failures, err)
-		}
-		admitNext, err := s.admitLocked(ctx, sweep)
-		if err != nil {
-			failures = append(failures, err)
-		}
-		if !admitNext.IsZero() && (next.IsZero() || admitNext.Before(next)) {
-			next = admitNext
 		}
 	}
 

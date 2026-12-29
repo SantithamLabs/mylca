@@ -20,6 +20,13 @@ type Delivery struct {
 	RoutingJSON string
 }
 
+// PendingInboxEnd snapshots the last pending row of a bounded sweep.
+func (s *Store) PendingInboxEnd(ctx context.Context) (int64, error) {
+	var end int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(rowid), 0) FROM inbox WHERE processed_at IS NULL`).Scan(&end)
+	return end, err
+}
+
 // NextPending reads one row in SQLite insertion order and releases the reader
 // before routing. A later commit gets a higher rowid even if its HTTP request
 // arrived earlier. A new pass starts at zero to revisit deferred deliveries.

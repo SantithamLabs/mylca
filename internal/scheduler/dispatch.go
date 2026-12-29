@@ -17,18 +17,11 @@ type WorkerProvisioner interface {
 // first-dispatch timestamp and absolute deadline, and sends the turn over
 // .sprite.internal.
 func (s *Scheduler) DispatchTurn(ctx context.Context, turnID string) (sidecar.DispatchOutcome, error) {
-	select {
-	case s.active <- struct{}{}:
-		defer func() { <-s.active }()
-	case <-ctx.Done():
-		return sidecar.DispatchOutcome{}, ctx.Err()
+	release, err := s.acquireOwner(ctx)
+	if err != nil {
+		return sidecar.DispatchOutcome{}, err
 	}
-	if s.leases != nil {
-		handle, err := s.leases.Acquire(ctx)
-		if err == nil {
-			defer func() { _ = handle.Release(context.Background()) }()
-		}
-	}
+	defer release()
 	ct, err := s.state.TurnWithTask(ctx, turnID)
 	if err != nil {
 		return sidecar.DispatchOutcome{}, err

@@ -42,37 +42,23 @@ func (s *Scheduler) takePendingNotifies() []string {
 // fetches GET /internal/v1/turns/{turn_id}/result, commits validated results
 // once, and sends DELETE only after commit.
 func (s *Scheduler) HandleTurnNotify(ctx context.Context, turnID string) error {
-	select {
-	case s.active <- struct{}{}:
-		defer func() { <-s.active }()
-	case <-ctx.Done():
-		return ctx.Err()
+	release, err := s.acquireOwner(ctx)
+	if err != nil {
+		return err
 	}
-	if s.leases != nil {
-		handle, err := s.leases.Acquire(ctx)
-		if err == nil {
-			defer func() { _ = handle.Release(context.Background()) }()
-		}
-	}
-	_, err := s.reconcileTurnResultLocked(ctx, turnID)
+	defer release()
+	_, err = s.reconcileTurnResultLocked(ctx, turnID)
 	return err
 }
 
 // DrainPendingAcks retries DELETE acknowledgements for committed turns without
 // reapplying their results. Always runs even when billing or GitHub is paused.
 func (s *Scheduler) DrainPendingAcks(ctx context.Context) error {
-	select {
-	case s.active <- struct{}{}:
-		defer func() { <-s.active }()
-	case <-ctx.Done():
-		return ctx.Err()
+	release, err := s.acquireOwner(ctx)
+	if err != nil {
+		return err
 	}
-	if s.leases != nil {
-		handle, err := s.leases.Acquire(ctx)
-		if err == nil {
-			defer func() { _ = handle.Release(context.Background()) }()
-		}
-	}
+	defer release()
 	return s.drainPendingAcksLocked(ctx)
 }
 

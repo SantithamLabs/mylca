@@ -27,11 +27,22 @@ func run() error {
 	sweepOnce := flag.Bool("sweep-once", false, "run one recovery, inbox drain and admission pass then exit")
 	flag.Parse()
 
-	cfg, err := config.Load()
+	ctx := context.Background()
+	var cfg config.Config
+	var err error
+	if *sweepOnce {
+		// Finish before the Automation's five-minute exec deadline.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 4*time.Minute)
+		defer cancel()
+		cfg, err = config.LoadSweep(config.DefaultSweepConfigPath)
+	} else {
+		cfg, err = config.Load()
+	}
 	if err != nil {
 		return err
 	}
-	state, err := store.Open(context.Background(), cfg.StateDBPath)
+	state, err := store.Open(ctx, cfg.StateDBPath)
 	if err != nil {
 		return err
 	}
@@ -39,10 +50,10 @@ func run() error {
 
 	owner := buildScheduler(state, cfg, log.Default())
 	if *sweepOnce {
-		return owner.Drain(context.Background())
+		return owner.Drain(ctx)
 	}
 	schedulerWake := make(chan struct{}, 1)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

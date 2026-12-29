@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,8 @@ func TestProvisionOrchestratorStepGrantsStatePreservationAndCron(t *testing.T) {
 	var updatedExisting bool
 	var createdGrants, replacedGrants []string
 	var cronPayload map[string]any
+	var cronWrites int
+	var sweepEnv map[string]any
 	var webhookEnv map[string]any
 	var tokenPayload map[string]any
 
@@ -65,6 +68,11 @@ func TestProvisionOrchestratorStepGrantsStatePreservationAndCron(t *testing.T) {
 				"url":     "https://orchestrator.sprites.app",
 			})
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/orchestrator/fs/write":
+			if r.URL.Query().Get("path") == "/var/lib/orchestrator/sweep.json.new" {
+				if err := json.NewDecoder(r.Body).Decode(&sweepEnv); err != nil || r.URL.Query().Get("mode") != "0600" {
+					t.Errorf("sweep config not private valid JSON: mode=%q, err=%v", r.URL.Query().Get("mode"), err)
+				}
+			}
 			_, _ = w.Write([]byte(`{"size":10}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/tokens":
 			_ = json.NewDecoder(r.Body).Decode(&tokenPayload)
@@ -107,6 +115,7 @@ func TestProvisionOrchestratorStepGrantsStatePreservationAndCron(t *testing.T) {
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			_, _ = w.Write([]byte(`{"type":"grant"}` + "\n"))
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/orchestrator/automations/daily-sweeper":
+			cronWrites++
 			_ = json.NewDecoder(r.Body).Decode(&cronPayload)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"automation": map[string]any{"name": "daily-sweeper"},
@@ -186,8 +195,17 @@ func TestProvisionOrchestratorStepGrantsStatePreservationAndCron(t *testing.T) {
 	if tokenPayload == nil || tokenPayload["ttl"] == nil {
 		t.Errorf("expected short-lived TTL on minted SPRITES_API_TOKEN: %+v", tokenPayload)
 	}
-	if cronPayload == nil {
-		t.Errorf("expected daily sweeper automation to be registered")
+	wantCron := map[string]any{
+		"enabled": true,
+		"when":    map[string]any{"type": "cron", "expression": "0 3 * * *", "timezone": "UTC"},
+		"action":  map[string]any{"type": "exec", "argv": []any{"/usr/local/bin/glue-router", "--sweep-once"}, "after": "sleep_if_woken"},
+	}
+	if !reflect.DeepEqual(cronPayload, wantCron) {
+		t.Errorf("unexpected daily Automation: %v", cronPayload)
+	}
+	delete(webhookEnv, "GITHUB_WEBHOOK_SECRET")
+	if !reflect.DeepEqual(sweepEnv, webhookEnv) {
+		t.Error("sweep configuration differs from the router's non-webhook settings")
 	}
 	if done.Artifacts.WebhookURL != "https://orchestrator.sprites.app/webhooks/github" {
 		t.Errorf("WebhookURL = %q, want https://orchestrator.sprites.app/webhooks/github", done.Artifacts.WebhookURL)
@@ -196,5 +214,12 @@ func TestProvisionOrchestratorStepGrantsStatePreservationAndCron(t *testing.T) {
 	raw, _ := json.Marshal(done)
 	if strings.Contains(string(raw), "spr_scoped_secret_value") {
 		t.Errorf("scoped SPRITES_API_TOKEN leaked into run snapshot")
+	}
+	snap, err = eng.Start(cfg, flyClient, "fm2_admin_token_never_on_guest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := waitForRunDone(t, eng, snap.ID); done.Status != RunSucceeded || cronWrites != 2 {
+		t.Fatalf("reprovision did not upsert the same Automation: status=%s, PUT count=%d", done.Status, cronWrites)
 	}
 }

@@ -1,13 +1,17 @@
 package installer
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
 	"github.com/dkh/mylca/internal/billing"
+	"github.com/dkh/mylca/internal/config"
 	spritesdk "github.com/superfly/sprites-go/v2"
 )
 
@@ -300,7 +304,24 @@ func provisionOrchestratorStep(execFn SpriteExecFunc) StepSpec {
 				rs.Logf("reconciled grant %s (%s -> %s for %s)", dg.ID, dg.SourceLabel, dg.TargetLabel, dg.ServiceName)
 			}
 
-			// 5. Register daily cron Automation for /usr/local/bin/glue-router --sweep-once.
+			// Cron exec doesn't inherit the webhook service environment.
+			sweepEnv := maps.Clone(orchEnv)
+			delete(sweepEnv, "GITHUB_WEBHOOK_SECRET")
+			data, err := json.Marshal(sweepEnv)
+			if err != nil {
+				return err
+			}
+			sweepPath := config.DefaultSweepConfigPath
+			if _, err := sc.Sprites.Files.Write(ctx, orchName, spritesdk.FileWriteParams{
+				Path: sweepPath + ".new", Mode: spritesdk.Some("0600"),
+			}, bytes.NewReader(data)); err != nil {
+				return errors.New("upload private sweeper configuration")
+			}
+			if err := execFn(ctx, sc, orchName, "mv -f "+sweepPath+".new "+sweepPath, logLine); err != nil {
+				return fmt.Errorf("install private sweeper configuration: %w", err)
+			}
+
+			// Upsert one named daily Automation, including on reprovisioning.
 			if _, err := sc.Sprites.Automations.Set(ctx, orchName, sweeperAutomationName, spritesdk.AutomationParams{
 				Enabled: spritesdk.Some(true),
 				When: spritesdk.AutomationTriggerParams{

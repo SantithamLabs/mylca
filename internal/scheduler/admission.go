@@ -33,19 +33,12 @@ var defaultBillingBackoff = []time.Duration{
 // Admit runs one admission pass under the single scheduler owner, acquiring
 // and releasing the local keep-awake lease for the duration of the pass.
 func (s *Scheduler) Admit(ctx context.Context) error {
-	select {
-	case s.active <- struct{}{}:
-		defer func() { <-s.active }()
-	case <-ctx.Done():
-		return ctx.Err()
+	release, err := s.acquireOwner(ctx)
+	if err != nil {
+		return err
 	}
-	if s.leases != nil {
-		handle, err := s.leases.Acquire(ctx)
-		if err == nil {
-			defer func() { _ = handle.Release(context.Background()) }()
-		}
-	}
-	_, err := s.admitLocked(ctx, true)
+	defer release()
+	_, err = s.admitLocked(ctx, true)
 	return err
 }
 

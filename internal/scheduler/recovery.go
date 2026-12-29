@@ -15,22 +15,15 @@ import (
 // Retrieval, cancellation, and cleanup proceed even when billing or GitHub
 // access is unavailable.
 func (s *Scheduler) Recover(ctx context.Context) error {
-	select {
-	case s.active <- struct{}{}:
-		defer func() { <-s.active }()
-	case <-ctx.Done():
-		return ctx.Err()
+	release, err := s.acquireOwner(ctx)
+	if err != nil {
+		return err
 	}
-	if s.leases != nil {
-		handle, err := s.leases.Acquire(ctx)
-		if err == nil {
-			defer func() { _ = handle.Release(context.Background()) }()
-		}
-	}
-	return s.recoverLocked(ctx, false)
+	defer release()
+	return errors.Join(s.recoverLocked(ctx), s.reconcileWorkersLocked(ctx, false))
 }
 
-func (s *Scheduler) recoverLocked(ctx context.Context, sweep bool) error {
+func (s *Scheduler) recoverLocked(ctx context.Context) error {
 	var failures []error
 
 	// Always drain pending DELETE acknowledgements first (independent of billing/GitHub).
@@ -51,16 +44,16 @@ func (s *Scheduler) recoverLocked(ctx context.Context, sweep bool) error {
 			failures = append(failures, err)
 		}
 	}
+	return errors.Join(failures...)
+}
+
+func (s *Scheduler) reconcileWorkersLocked(ctx context.Context, sweep bool) error {
+	var markErr error
 	if sweep {
 		now := s.now()
-		if err := s.state.MarkInactiveWorkersDormant(ctx, now.Add(-s.cfg.InactiveWorkerTTL), now); err != nil {
-			failures = append(failures, err)
-		}
+		markErr = s.state.MarkInactiveWorkersDormant(ctx, now.Add(-s.cfg.InactiveWorkerTTL), now)
 	}
-	if err := s.deletePendingWorkersLocked(ctx); err != nil {
-		failures = append(failures, err)
-	}
-	return errors.Join(failures...)
+	return errors.Join(markErr, s.deletePendingWorkersLocked(ctx))
 }
 
 func (s *Scheduler) deletePendingWorkersLocked(ctx context.Context) error {

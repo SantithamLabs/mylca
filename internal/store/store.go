@@ -19,7 +19,8 @@ import (
 var schema string
 
 type Store struct {
-	db *sql.DB
+	db            *sql.DB
+	schedulerLock string
 }
 
 // Open initializes the database at path. The parent directory must exist.
@@ -46,7 +47,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, schedulerLock: file + ".scheduler.lock"}, nil
 }
 
 func (s *Store) Close() error {

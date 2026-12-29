@@ -2,6 +2,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -19,6 +20,7 @@ const (
 	DefaultLeaseRenewEvery      = 3 * time.Minute
 	DefaultWorkspaceDir         = "/workspace"
 	DefaultCallbackURL          = "http://orchestrator.sprite.internal:8081"
+	DefaultSweepConfigPath      = "/var/lib/orchestrator/sweep.json"
 )
 
 type Config struct {
@@ -150,9 +152,32 @@ func LoadFromMap(env map[string]string) (Config, error) {
 	})
 }
 
+// LoadSweep reads the installed configuration for a standalone cron process.
+func LoadSweep(path string) (Config, error) {
+	var values map[string]string
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		if json.Unmarshal(raw, &values) != nil || values == nil {
+			return Config{}, errors.New("invalid sweep configuration")
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		return loadRouter(os.LookupEnv, false)
+	} else {
+		return Config{}, err
+	}
+	return loadRouter(func(key string) (string, bool) {
+		value, ok := values[key]
+		return value, ok
+	}, false)
+}
+
 func load(lookupEnv func(string) (string, bool)) (Config, error) {
+	return loadRouter(lookupEnv, true)
+}
+
+func loadRouter(lookupEnv func(string) (string, bool), requireWebhookSecret bool) (Config, error) {
 	secret, _ := lookupEnv("GITHUB_WEBHOOK_SECRET")
-	if strings.TrimSpace(secret) == "" {
+	if requireWebhookSecret && strings.TrimSpace(secret) == "" {
 		return Config{}, errors.New("GITHUB_WEBHOOK_SECRET is required")
 	}
 
