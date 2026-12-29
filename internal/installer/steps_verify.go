@@ -2,7 +2,7 @@ package installer
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -93,13 +93,18 @@ func verifyDeploymentStep(httpClient *http.Client, execFn SpriteExecFunc) StepSp
 			recordCheck(fmt.Sprintf("GET %s/healthz returned 204", orchURL))
 
 			// Confirm private callback service is not exposed on the public URL.
-			privReq, err := http.NewRequestWithContext(ctx, http.MethodGet, orchURL+"/internal/v1/turns/smoke/result", nil)
-			if err == nil {
-				if privResp, pErr := httpClient.Do(privReq); pErr == nil {
-					privResp.Body.Close()
-					if privResp.StatusCode == http.StatusOK {
-						return fmt.Errorf("private internal route unexpectedly returned 200 on public URL %s", orchURL)
-					}
+			for _, route := range []string{"/internal/v1/turns/smoke/notify", "/readyz"} {
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, orchURL+route, nil)
+				if err != nil {
+					return err
+				}
+				resp, err := httpClient.Do(req)
+				if err != nil {
+					return fmt.Errorf("probe public route %s: %w", route, err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusNotFound {
+					return fmt.Errorf("expected private route %s to return 404 publicly, got %d", route, resp.StatusCode)
 				}
 			}
 			recordCheck("private callback and sidecar routes are not publicly exposed")
@@ -113,106 +118,50 @@ func verifyDeploymentStep(httpClient *http.Client, execFn SpriteExecFunc) StepSp
 			if err != nil {
 				return fmt.Errorf("fork disposable Worker %s from checkpoint %s: %w", disposableName, artifacts.CheckpointID, err)
 			}
+			defer func() {
+				cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if err := execFn(cleanupCtx, sc, orch.Name, "sprite-env sprite destroy "+disposableName, discardOutput); err != nil {
+					rs.Warnf("destroy grant failed; manually remove disposable Worker %s", disposableName)
+					retErr = errors.Join(retErr, fmt.Errorf("orchestrator failed to destroy disposable Worker %s: %w", disposableName, err))
+					return
+				}
+				recordCheck("orchestrator destroyed " + disposableName + " via orch-sprite-destroy")
+				if retErr == nil {
+					rs.UpdateArtifacts(func(a *RunArtifacts) {
+						a.VerificationPassed = true
+						a.VerificationChecks = checks
+					})
+				}
+			}()
 			if err := drainStream(forkStream); err != nil {
 				return fmt.Errorf("stream fork for disposable Worker %s: %w", disposableName, err)
 			}
 			rs.Logf("forked disposable Worker %s from checkpoint %s", disposableName, artifacts.CheckpointID)
-
-			defer func() {
-				// Always destroy the disposable Worker, even if verification or context failed.
-				cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-				if dErr := sc.Sprites.Delete(cleanupCtx, disposableName); dErr != nil {
-					rs.Warnf("cleanup failed for disposable Worker %q: %v (delete manually)", disposableName, dErr)
-					if retErr == nil {
-						retErr = fmt.Errorf("failed to destroy disposable Worker %q: %w", disposableName, dErr)
-					} else {
-						retErr = fmt.Errorf("%w (also failed to destroy disposable Worker %q: %v)", retErr, disposableName, dErr)
-					}
-				} else {
-					rs.Logf("destroyed disposable Worker %s", disposableName)
-				}
-			}()
-
-			// 4. Verify Connector discovery and sandboxed Nix/HTTPS check on the disposable Worker.
-			verifyScript := buildSmokeVerifyScript(artifacts.GitHubAPIConnectorID, artifacts.GitHubGitConnectorID, cfg.Providers)
-			var gatewayOutput strings.Builder
-			err = execFn(ctx, sc, disposableName, verifyScript, func(line string) {
-				rs.Logf("[%s] %s", disposableName, line)
-				gatewayOutput.WriteString(line)
-				gatewayOutput.WriteByte('\n')
-			})
+			worker, err := sc.Sprites.Get(ctx, disposableName)
 			if err != nil {
-				return fmt.Errorf("smoke checks failed on disposable Worker %s: %w", disposableName, err)
+				return fmt.Errorf("inspect disposable Worker %s: %w", disposableName, err)
 			}
-
-			// If the script emitted a JSON gateway list line, double-check expected providers/IDs.
-			if err := validateSmokeGatewayOutput(gatewayOutput.String(), artifacts.GitHubAPIConnectorID, artifacts.GitHubGitConnectorID, cfg.Providers); err != nil {
+			if worker.Name != disposableName || worker.Backend != spritesdk.SpriteBackendSprites2 {
+				return fmt.Errorf("unexpected disposable Worker identity or backend for %s", disposableName)
+			}
+			smoke := deploymentSmoke{ctx: ctx, client: sc, exec: execFn}
+			if err := smoke.verifyRoles(cfg, artifacts, disposableName); err != nil {
 				return err
 			}
-
-			recordCheck(fmt.Sprintf("disposable Worker %s verified Connectors (%d providers) and Nix sandbox", disposableName, len(cfg.Providers)+2))
-
-			rs.UpdateArtifacts(func(a *RunArtifacts) {
-				a.VerificationPassed = true
-				a.VerificationChecks = checks
-			})
+			recordCheck("verified GitHub identities, Git path restrictions, model Connectors and private services")
+			if err := execFn(ctx, sc, disposableName, sandboxScript(disposableName), discardOutput); err != nil {
+				return fmt.Errorf("Worker devenv, Nix sandbox or HTTPS check failed: %w", err)
+			}
+			policy, err := sc.Sprites.NetworkPolicy.Get(ctx, disposableName)
+			if err != nil {
+				return fmt.Errorf("inspect Worker egress policy: %w", err)
+			}
+			if policy.Rules == nil || len(policy.Rules) != 0 {
+				return errors.New("expected empty Worker host egress rules")
+			}
+			recordCheck("verified warmed devenv, Nix sandbox, client and daemon HTTPS and empty host egress rules")
 			return nil
 		},
 	}
-}
-
-func buildSmokeVerifyScript(apiConnID, gitConnID string, providers []string) string {
-	var b strings.Builder
-	b.WriteString("set -euo pipefail\n")
-	b.WriteString("GW_JSON=$(curl -fsS http://sprite.internal/v1/gateway/list)\n")
-	b.WriteString("echo \"GATEWAY_LIST=${GW_JSON}\"\n")
-	if apiConnID != "" {
-		fmt.Fprintf(&b, "echo \"$GW_JSON\" | grep -q %q\n", apiConnID)
-	}
-	if gitConnID != "" {
-		fmt.Fprintf(&b, "echo \"$GW_JSON\" | grep -q %q\n", gitConnID)
-	}
-	for _, p := range providers {
-		fmt.Fprintf(&b, "echo \"$GW_JSON\" | grep -qi %q\n", p)
-	}
-	b.WriteString("nix --version >/dev/null 2>&1 || true\n")
-	b.WriteString("echo \"SMOKE_OK\"\n")
-	return b.String()
-}
-
-func validateSmokeGatewayOutput(output, apiConnID, gitConnID string, providers []string) error {
-	for _, line := range strings.Split(output, "\n") {
-		if !strings.HasPrefix(line, "GATEWAY_LIST=") {
-			continue
-		}
-		raw := strings.TrimPrefix(line, "GATEWAY_LIST=")
-		var payload struct {
-			Connections []struct {
-				ID       string `json:"id"`
-				Provider string `json:"provider"`
-			} `json:"connections"`
-		}
-		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-			return fmt.Errorf("invalid gateway/list JSON from Worker: %w", err)
-		}
-		ids := make(map[string]bool)
-		provs := make(map[string]bool)
-		for _, c := range payload.Connections {
-			ids[c.ID] = true
-			provs[strings.ToLower(c.Provider)] = true
-		}
-		if apiConnID != "" && !ids[apiConnID] {
-			return fmt.Errorf("Worker gateway/list missing GitHub API Connector %q", apiConnID)
-		}
-		if gitConnID != "" && !ids[gitConnID] {
-			return fmt.Errorf("Worker gateway/list missing GitHub Git Connector %q", gitConnID)
-		}
-		for _, p := range providers {
-			if !provs[strings.ToLower(p)] {
-				return fmt.Errorf("Worker gateway/list missing model provider %q", p)
-			}
-		}
-	}
-	return nil
 }

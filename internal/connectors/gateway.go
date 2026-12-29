@@ -142,6 +142,11 @@ func (g Gateway) Model(ctx context.Context, provider string) (ModelGateway, erro
 	if err != nil {
 		return ModelGateway{}, err
 	}
+	return list.Model(provider)
+}
+
+// Model resolves a provider against this snapshot, rejecting ambiguous grants.
+func (list *Connections) Model(provider string) (ModelGateway, error) {
 	var match *connection
 	for i := range list.Connections {
 		c := &list.Connections[i]

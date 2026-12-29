@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,7 +64,13 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 	spritesState := map[string]map[string]any{}
 	var forkedWorkers []string
 	var deletedWorkers []string
-	var smokeExecAttempt atomic.Int32
+	failures := []string{"ambiguous", "isolation", "sandbox", "https", "egress", "destroy"}
+	currentFailure := func() string {
+		if n := len(forkedWorkers); n > 0 && n <= len(failures) {
+			return failures[n-1]
+		}
+		return ""
+	}
 
 	spritesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -95,6 +100,12 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 			spritesState[name] = sp
 			_ = json.NewEncoder(w).Encode(sp)
 
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/policy/network"):
+			if currentFailure() == "egress" {
+				_, _ = w.Write([]byte(`{"rules":[{"action":"deny"}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"rules":[]}`))
+			}
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/sprites/"):
 			name := strings.TrimPrefix(r.URL.Path, "/v1/sprites/")
 			if sp, ok := spritesState[name]; ok {
@@ -112,11 +123,9 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(sp)
 
-		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/sprites/"):
-			name := strings.TrimPrefix(r.URL.Path, "/v1/sprites/")
-			delete(spritesState, name)
-			deletedWorkers = append(deletedWorkers, name)
-			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete:
+			t.Error("must not use admin deletion instead of the orchestrator grant")
+			w.WriteHeader(http.StatusForbidden)
 
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/policy/network"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"rules": []any{}})
@@ -188,18 +197,24 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 	}))
 	defer spritesServer.Close()
 
-	// Fake Sprite exec: fails first smoke check to exercise teardown + retry, succeeds on retry.
 	fakeExec := func(_ context.Context, _ *spritesdk.Client, spriteName, script string, logLine func(string)) error {
-		if strings.HasPrefix(spriteName, "wk-smoke-") {
-			if smokeExecAttempt.Add(1) == 1 {
-				return errors.New("simulated transient smoke failure")
+		mu.Lock()
+		defer mu.Unlock()
+		if name, ok := strings.CutPrefix(script, "sprite-env sprite destroy "); ok {
+			if spriteName != "orchestrator" || name != forkedWorkers[len(forkedWorkers)-1] {
+				t.Errorf("incorrect teardown: %s on %s", script, spriteName)
 			}
-			logLine(`GATEWAY_LIST={"connections":[{"id":"conn_gh_e2e","provider":"github"},{"id":"conn_git_e2e","provider":"custom_api"},{"id":"conn_gemini","provider":"gemini"},{"id":"conn_openai","provider":"openai"}]}`)
-			logLine("SMOKE_OK")
+			if currentFailure() == "destroy" {
+				return errors.New("grant denied")
+			}
+			delete(spritesState, name)
+			deletedWorkers = append(deletedWorkers, name)
 			return nil
 		}
-		logLine("ok: " + spriteName)
-		return nil
+		if len(forkedWorkers) == 0 {
+			return nil
+		}
+		return simulateSmoke(spriteName, script, currentFailure(), logLine)
 	}
 
 	srv, err := NewServer(Options{
@@ -277,22 +292,30 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 	_ = json.NewDecoder(startResp.Body).Decode(&runSnap)
 	startResp.Body.Close()
 
-	done1 := waitForRunDone(t, srv.engine, runSnap.ID)
-	if done1.Status != RunFailed {
-		t.Fatalf("expected initial run to fail at verify-deployment, got %s", done1.Status)
+	for i, failure := range failures {
+		done := waitForRunDone(t, srv.engine, runSnap.ID)
+		if done.Status != RunFailed || done.Artifacts.VerificationPassed {
+			t.Fatalf("%s: expected failed verification, got %+v", failure, done)
+		}
+		mu.Lock()
+		if len(forkedWorkers) != i+1 {
+			t.Fatalf("%s: no new fork: %s", failure, done.Error)
+		}
+		name := forkedWorkers[i]
+		if failure == "destroy" {
+			if !strings.Contains(done.Error, name) {
+				t.Fatalf("cleanup error must identify %s: %s", name, done.Error)
+			}
+		} else if len(deletedWorkers) != i+1 || deletedWorkers[i] != name {
+			t.Fatalf("%s: missing teardown for %s", failure, name)
+		}
+		mu.Unlock()
+		retryResp := postJSON("/api/runs/"+runSnap.ID+"/retry", map[string]any{})
+		if retryResp.StatusCode != http.StatusAccepted {
+			t.Fatalf("retry after %s = %d", failure, retryResp.StatusCode)
+		}
+		retryResp.Body.Close()
 	}
-	mu.Lock()
-	if len(forkedWorkers) != 1 || len(deletedWorkers) != 1 || forkedWorkers[0] != deletedWorkers[0] {
-		t.Fatalf("disposable Worker was not cleaned up after failed check: forked=%v deleted=%v", forkedWorkers, deletedWorkers)
-	}
-	mu.Unlock()
-
-	// 4. Retry from failed step -> verify-deployment succeeds and SSE streams completion.
-	retryResp := postJSON("/api/runs/"+runSnap.ID+"/retry", map[string]any{})
-	if retryResp.StatusCode != http.StatusAccepted {
-		t.Fatalf("POST /api/runs/%s/retry = %d, want 202", runSnap.ID, retryResp.StatusCode)
-	}
-	retryResp.Body.Close()
 
 	sseResp, err := http.Get(baseURL + "/api/runs/" + runSnap.ID + "/events")
 	if err != nil {
@@ -328,6 +351,7 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 	for _, secret := range []string{
 		"fm2_e2e_flyctl_token",
 		"spr_scoped_e2e_secret",
+		"gateway-private-field",
 		cfg.GitHubPAT,
 		cfg.GitHubWebhookSecret,
 		"AIza-secret-gemini-key",
@@ -338,10 +362,9 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 		}
 	}
 
-	// Both disposable smoke Workers must have been destroyed.
 	mu.Lock()
-	if len(forkedWorkers) != 2 || len(deletedWorkers) != 2 {
-		t.Fatalf("expected 2 forked and 2 deleted smoke Workers, got forked=%v deleted=%v", forkedWorkers, deletedWorkers)
+	defer mu.Unlock()
+	if len(forkedWorkers) != len(failures)+1 || len(deletedWorkers) != len(failures) || deletedWorkers[len(deletedWorkers)-1] != forkedWorkers[len(failures)] {
+		t.Fatalf("unexpected teardown: forked=%v deleted=%v", forkedWorkers, deletedWorkers)
 	}
-	mu.Unlock()
 }

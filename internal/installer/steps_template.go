@@ -29,7 +29,9 @@ func defaultSpriteExec(ctx context.Context, sc *spritesdk.Client, spriteName, sc
 	scanDone := make(chan struct{})
 	go func() {
 		defer close(scanDone)
+		defer pr.Close()
 		scanner := bufio.NewScanner(pr)
+		scanner.Buffer(nil, 4<<20)
 		for scanner.Scan() {
 			if logLine != nil {
 				logLine(scanner.Text())
