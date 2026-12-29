@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -36,16 +37,17 @@ type e2eHarness struct {
 	clockMu sync.Mutex
 	now     time.Time
 
-	gh          *testgithub.Gateway
-	billServer  *httptest.Server
-	billMu      sync.Mutex
-	billStatus  int
-	billBody    string
-	billCalls   int
-	spritesFake *e2eSpritesFake
-	sidecarFake *e2eSidecarFake
-	leaseRunner *fakeLeaseRunner
-	leases      *lease.Manager
+	gh            *testgithub.Gateway
+	billServer    *httptest.Server
+	billMu        sync.Mutex
+	billStatus    int
+	billBody      string
+	billCalls     int
+	spritesFake   *e2eSpritesFake
+	destroyWorker func(context.Context, string) error
+	sidecarFake   *e2eSidecarFake
+	leaseRunner   *fakeLeaseRunner
+	leases        *lease.Manager
 
 	traceMu sync.Mutex
 	trace   []string
@@ -175,12 +177,13 @@ func (h *e2eHarness) NewScheduler(mutateCfg func(*config.Config)) *Scheduler {
 	}
 
 	return NewWithOptions(h.store, cfg, Options{
-		Gateway:     connectors.Gateway{Transport: h.gh},
-		Billing:     bill,
-		Provisioner: prov,
-		Sidecar:     sc,
-		Leases:      h.leases,
-		Now:         h.Now,
+		Gateway:       connectors.Gateway{Transport: h.gh},
+		Billing:       bill,
+		Provisioner:   prov,
+		DestroyWorker: h.destroyWorker,
+		Sidecar:       sc,
+		Leases:        h.leases,
+		Now:           h.Now,
 	})
 }
 
@@ -242,6 +245,8 @@ type e2eSpritesFake struct {
 	mu           sync.Mutex
 	sprites      map[string]map[string]any
 	forkCalls    []string
+	destroyCalls []string
+	destroyErr   error
 	failNextFork bool
 	onFork       func(name string)
 }
@@ -306,6 +311,18 @@ func (f *e2eSpritesFake) RoundTrip(req *http.Request) (*http.Response, error) {
 		}, nil
 	}
 	return makeHTTPResp(http.StatusNotFound, `{}`), nil
+}
+
+func (f *e2eSpritesFake) destroy(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.destroyCalls = append(f.destroyCalls, name)
+	f.record("sprites:DESTROY:" + name)
+	if f.destroyErr != nil {
+		return f.destroyErr
+	}
+	delete(f.sprites, name)
+	return nil
 }
 
 func (f *e2eSpritesFake) forkCount() int {
@@ -721,6 +738,9 @@ func TestE2EClosureRacingDispatchAndPendingDeletionCapacity(t *testing.T) {
 	start := time.Date(2026, time.December, 20, 16, 0, 0, 0, time.UTC)
 	h := newE2EHarness(t, start)
 
+	h.destroyWorker = h.spritesFake.destroy
+	h.spritesFake.destroyErr = errors.New("destroy unavailable")
+
 	// Task 1 has PR #50 linked; PR closes mid-fork (racing dispatch)!
 	task1 := h.CreateIssueTask(12, 44, "org/current", "trunk", 1)
 	if err := h.store.WithTx(ctx, func(tx *store.Tx) error {
@@ -747,9 +767,9 @@ func TestE2EClosureRacingDispatchAndPendingDeletionCapacity(t *testing.T) {
 		t.Fatalf("closed task reached sidecar dispatch: %+v", h.sidecarFake.dispatches)
 	}
 
-	// Recovery finalizes the undispatched closed turn, while retained wk-12-1-g1 STILL holds 1 slot!
-	if err := sched.Recover(ctx); err != nil {
-		t.Fatal(err)
+	// Recovery finalizes the undispatched closed turn, but failed deletion still holds a slot.
+	if err := sched.Recover(ctx); !errors.Is(err, h.spritesFake.destroyErr) {
+		t.Fatalf("failed deletion: %v", err)
 	}
 	ct1, _ := h.store.TurnWithTask(ctx, turn1)
 	if ct1.Task.State != "DESTROYED" || ct1.Task.SpriteName != "wk-12-1-g1" || ct1.Turn.Status != "SUPERSEDED" {
@@ -767,8 +787,8 @@ func TestE2EClosureRacingDispatchAndPendingDeletionCapacity(t *testing.T) {
 	turn3 := h.QueueCodeTurn(task3, "t3", start.Add(3*time.Second))
 	h.Advance(5 * time.Second)
 
-	if err := sched.Drain(ctx); err != nil {
-		t.Fatal(err)
+	if err := sched.Drain(ctx); !errors.Is(err, h.spritesFake.destroyErr) {
+		t.Fatalf("failed deletion: %v", err)
 	}
 	ct2, _ := h.store.TurnWithTask(ctx, turn2)
 	ct3, _ := h.store.TurnWithTask(ctx, turn3)
@@ -783,11 +803,8 @@ func TestE2EClosureRacingDispatchAndPendingDeletionCapacity(t *testing.T) {
 		t.Fatalf("reopened occupancy = %d, want 2", occ)
 	}
 
-	// Confirm terminal deletion of wk-12-1-g1 -> frees 1 slot -> Task 3 is immediately admitted!
-	cleared, err := h.store.ClearSpriteName(ctx, task1.ID, "wk-12-1-g1", 1, h.Now())
-	if err != nil || !cleared {
-		t.Fatalf("ClearSpriteName = %v, %v", cleared, err)
-	}
+	// Successful retry frees a slot for Task 3 in the same pass.
+	h.spritesFake.destroyErr = nil
 	if err := sched2.Drain(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -164,9 +164,14 @@ type WorkerDeletion struct {
 	Generation int
 }
 
-func (s *Store) PendingWorkerDeletions(ctx context.Context) ([]WorkerDeletion, error) {
+// PendingWorkerDeletions gives dispatched work until its original deadline
+// to report the outcome of any GitHub request already in flight at closure.
+func (s *Store) PendingWorkerDeletions(ctx context.Context, now time.Time) ([]WorkerDeletion, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, sprite_name, generation FROM tasks
-		WHERE state IN ('DORMANT', 'DESTROYED') AND sprite_name IS NOT NULL ORDER BY id`)
+		WHERE state IN ('DORMANT', 'DESTROYED') AND sprite_name IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM turns WHERE task_id = tasks.id
+			AND status = 'RUNNING' AND deadline_at > ?)
+		ORDER BY id`, timestamp(now))
 	if err != nil {
 		return nil, err
 	}
@@ -200,10 +205,27 @@ func (s *Store) ClearSpriteName(ctx context.Context, taskID, spriteName string, 
 		if err != nil {
 			return err
 		}
-		cleared = n == 1
+		if n == 0 {
+			return nil
+		}
+		// Destruction confirms termination even if the sidecar was unreachable.
+		// Retire any unacknowledged result on this generation in the same commit.
+		if _, err := tx.sql.ExecContext(ctx, `DELETE FROM pending_acks WHERE sprite_name = ?`, spriteName); err != nil {
+			return err
+		}
+		if _, err := tx.sql.ExecContext(ctx, `DELETE FROM turn_deferrals WHERE turn_id IN (
+			SELECT id FROM turns WHERE task_id = ? AND status = 'RUNNING')`, taskID); err != nil {
+			return err
+		}
+		if _, err := tx.sql.ExecContext(ctx, `UPDATE turns
+			SET status = 'SUPERSEDED', finished_at = ?, error_message = 'PR_CLOSED'
+			WHERE task_id = ? AND status = 'RUNNING'`, timestamp(now), taskID); err != nil {
+			return err
+		}
+		cleared = true
 		return nil
 	})
-	return cleared, err
+	return cleared && err == nil, err
 }
 
 // TaskByID reads the current durable task snapshot by ID.

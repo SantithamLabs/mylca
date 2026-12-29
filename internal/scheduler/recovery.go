@@ -61,7 +61,7 @@ func (s *Scheduler) deletePendingWorkersLocked(ctx context.Context) error {
 	if s.destroyWorker == nil {
 		return nil
 	}
-	pending, err := s.state.PendingWorkerDeletions(ctx)
+	pending, err := s.state.PendingWorkerDeletions(ctx, s.now())
 	if err != nil {
 		return err
 	}
@@ -113,7 +113,7 @@ func (s *Scheduler) recoverTurnLocked(ctx context.Context, ct store.ClaimedTurn)
 		// Retrieve stored result first (independent of billing/GitHub).
 		resp, err := s.sidecar.GetResult(ctx, ct.Task.SpriteName, ct.Turn.ID, ct.Turn.Mode)
 		if err != nil {
-			return err
+			return errors.Join(err, s.requestCancelLocked(ctx, ct, "SUPERSEDED", reason))
 		}
 		switch resp.Status {
 		case sidecar.ResultReady:
@@ -224,8 +224,11 @@ func (s *Scheduler) requestCancelLocked(ctx context.Context, ct store.ClaimedTur
 		_, err := s.commitAndAckResultLocked(ctx, ct.Turn.ID, ct.Task.SpriteName, *cresp.Result)
 		return err
 	case sidecar.CancelAcknowledged:
-		_, err := s.handleAlreadyAcknowledgedLocked(ctx, ct.Turn.ID, ct.Task.SpriteName)
-		return err
+		if notFoundStatus != "SUPERSEDED" {
+			_, err := s.handleAlreadyAcknowledgedLocked(ctx, ct.Turn.ID, ct.Task.SpriteName)
+			return err
+		}
+		fallthrough
 	case sidecar.CancelNotFound:
 		updated, err := s.state.FinalizeTurn(ctx, ct.Turn.ID, notFoundStatus, notFoundMsg, s.now().UTC())
 		if err == nil && updated {
