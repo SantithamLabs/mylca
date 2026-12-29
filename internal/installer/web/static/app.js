@@ -400,6 +400,7 @@
   const btnValidate = document.getElementById("btn-validate-config");
   if (btnValidate) {
     btnValidate.addEventListener("click", async () => {
+      window.scrollTo(0, 0);
       renderFieldErrors({});
       try {
         await fetchJSON("/api/config/validate", {
