@@ -182,6 +182,16 @@ func (v ValidatedConfig) Secrets() []string {
 func ValidateInstallConfig(in InstallConfig) (ValidatedConfig, map[string]string) {
 	errs := make(map[string]string)
 	cfg := applyInstallDefaults(in)
+	cfg.GlueRouterBinaryPath = strings.TrimSpace(cfg.GlueRouterBinaryPath)
+	cfg.WorkerSidecarBinaryPath = strings.TrimSpace(cfg.WorkerSidecarBinaryPath)
+	for key, path := range map[string]string{
+		"glue_router_binary_path":    cfg.GlueRouterBinaryPath,
+		"worker_sidecar_binary_path": cfg.WorkerSidecarBinaryPath,
+	} {
+		if path != "" && checkBinary(path) != nil {
+			errs[key] = "must be a readable, non-empty binary file"
+		}
+	}
 
 	if cfg.FlyOrg == "" {
 		errs["fly_org"] = "Fly.io organization slug is required"

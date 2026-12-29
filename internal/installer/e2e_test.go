@@ -259,7 +259,9 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 
 	// 2. Preflight.
 	cfg := sampleValidInstallConfig()
-	cfg.PromptsDir = ""
+	cfg.PromptsDir = "../../deploy/prompts"
+	cfg.GlueRouterBinaryPath = "e2e_test.go"
+	cfg.WorkerSidecarBinaryPath = "e2e_test.go"
 	pfResp := postJSON("/api/preflight", cfg)
 	if pfResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST /api/preflight = %d, want 200", pfResp.StatusCode)

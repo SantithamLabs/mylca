@@ -58,6 +58,10 @@ func main() {
 	if err := sc.Recover(context.Background()); err != nil {
 		log.Fatal(err)
 	}
+	// Start the same managed loopback process used by turns and recovery.
+	if _, err := runtime.Ensure(context.Background()); err != nil {
+		log.Fatal(err)
+	}
 	server := &http.Server{
 		Addr:              ":8001",
 		Handler:           sc.Handler(),

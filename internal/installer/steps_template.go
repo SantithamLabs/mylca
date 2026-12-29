@@ -21,7 +21,7 @@ import (
 type SpriteExecFunc func(ctx context.Context, sc *spritesdk.Client, spriteName, script string, logLine func(string)) error
 
 func defaultSpriteExec(ctx context.Context, sc *spritesdk.Client, spriteName, script string, logLine func(string)) error {
-	cmd := sc.Sprites.Exec.Command(spriteName, "/bin/sh", "-lc", script)
+	cmd := sc.Sprites.Exec.Command(spriteName, "/bin/bash", "-lc", script)
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw
 	cmd.Stderr = pw
@@ -55,47 +55,78 @@ func WorkerTemplateEnv(cfg ValidatedConfig, apiConnID, gitConnID string) map[str
 		"LEASE_RENEW_EVERY":       cfg.Router.LeaseRenewEvery.String(),
 		"MYLCA_MODELS":            "/etc/mylca/models.yaml",
 		"MYLCA_PROMPTS":           "/etc/mylca/prompts",
+		"MYLCA_AGENT_SERVER":      "/opt/mylca/agent/bin/agent-server",
+		"CALLBACK_URL":            "http://" + cfg.Raw.OrchestratorSpriteName + ".sprite.internal:8081",
+		"PATH":                    workerPath,
+		"NIX_REMOTE":              "daemon",
 		"SSL_CERT_FILE":           "/etc/ssl/certs/ca-certificates.crt",
 		"NIX_SSL_CERT_FILE":       "/etc/ssl/certs/ca-certificates.crt",
 	}
 }
 
+const workerPath = "/opt/mylca/tools/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin"
+const nixpkgsRev = "5845f98838c97f955775009bea141c8e442b692c"
+
 const templateNixInstallScript = `set -euo pipefail
-mkdir -p /etc/nix /etc/mylca /etc/mylca/prompts /workspace
-cat >/etc/nix/nix.conf <<'EOF'
+if ! test -x /nix/var/nix/profiles/default/bin/nix; then
+  installer=$(mktemp)
+  trap 'rm -f "$installer"' EXIT
+  curl -fsSL "https://github.com/DeterminateSystems/nix-installer/releases/download/v3.25.0/nix-installer-$(uname -m)-linux" -o "$installer"
+  chmod +x "$installer"
+  sudo "$installer" install linux --no-confirm --init none --prefer-upstream-nix
+fi
+sudo install -d -o "$(id -un)" /opt/mylca /workspace /workspace/project
+sudo mkdir -p /etc/nix
+sudo tee /etc/nix/nix.conf >/dev/null <<'EOF'
 experimental-features = nix-command flakes
 sandbox = true
 sandbox-fallback = false
 ssl-cert-file = /etc/ssl/certs/ca-certificates.crt
 EOF
-if ! command -v nix >/dev/null 2>&1; then
-  echo "installing Nix toolchain..."
-  curl -fsSL https://install.determinate.systems/nix | sh -s -- install linux --no-confirm --init none
-fi
-if [ -f /etc/systemd/system/nix-daemon.service ]; then
-  mkdir -p /etc/systemd/system/nix-daemon.service.d
-  cat >/etc/systemd/system/nix-daemon.service.d/mylca-sandbox.conf <<'EOF'
-[Service]
-Environment=NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
-Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
-PrivateTmp=yes
-MountFlags=slave
-EOF
-fi
-echo "verifying git, python3, uv, devenv, direnv, cachix and openhands agent-server..."
+test -s /etc/ssl/certs/ca-certificates.crt
+test -x /usr/local/bin/worker-sidecar
+for prompt in code output reply review shared; do test -s "/etc/mylca/prompts/$prompt.md"; done
 `
 
-const templateWarmShellScript = `set -euo pipefail
-echo "warming baseline devenv shell..."
-mkdir -p /tmp/mylca-warm && cd /tmp/mylca-warm
-if command -v devenv >/dev/null 2>&1; then
-  devenv version
-fi
-rm -rf /tmp/mylca-warm
+const workerShell = `set -euo pipefail
+export PATH=` + workerPath + `
+export NIX_REMOTE=daemon NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+`
+
+const templateToolsScript = workerShell + `
+for i in {1..30}; do
+  nix store ping --store daemon && break
+  sleep 1
+done
+nix store ping --store daemon
+nix build --impure --out-link /opt/mylca/tools --expr '
+  let pkgs = import (builtins.fetchTarball "https://github.com/NixOS/nixpkgs/archive/` + nixpkgsRev + `.tar.gz") {};
+  in pkgs.buildEnv { name = "worker-tools"; paths = with pkgs; [
+    devenv direnv cachix git python313 uv iproute2
+  ]; }'
+for tool in nix devenv direnv cachix git python3 uv; do "$tool" --version; done
+uv venv --clear --python "$(command -v python3)" /opt/mylca/agent
+uv pip install --python /opt/mylca/agent/bin/python openhands-agent-server==1.73.1 openhands-sdk==1.73.1 openhands-tools==1.73.1
+/opt/mylca/agent/bin/agent-server --help >/dev/null
+`
+
+const templateWarmShellScript = workerShell + `
+mkdir -p /opt/mylca/baseline
+cd /opt/mylca/baseline
+cat >devenv.yaml <<'EOF'
+inputs:
+  nixpkgs:
+    url: github:NixOS/nixpkgs/` + nixpkgsRev + `
+EOF
+cat >devenv.nix <<'EOF'
+{ pkgs, ... }: { packages = with pkgs; [ git jq gnumake ]; }
+EOF
+devenv shell -- bash -ec 'git --version; jq --version; make --version'
 `
 
 const templateAuditScript = `set -euo pipefail
 echo "running pre-checkpoint secret and workspace audit..."
+curl --retry 60 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8000/ready >/dev/null
 if [ -d /workspace/project ] && [ -n "$(ls -A /workspace/project 2>/dev/null || true)" ]; then
   echo "AUDIT FAILED: /workspace/project is not empty" >&2
   exit 1
@@ -181,7 +212,7 @@ func provisionTemplateStep(execFn SpriteExecFunc) StepSpec {
 			}
 			rs.Logf("verified sprites_2 backend, role=worker label, auto_idle=%dms and empty egress rules", cfg.Router.IdleTimeoutMS)
 
-			// 2. Upload models.yaml, prompts, and optional worker-sidecar binary.
+			// 2. Upload models.yaml, prompts and worker-sidecar.
 			if _, err := sc.Sprites.Files.Write(ctx, tmplName, spritesdk.FileWriteParams{
 				Path:         "/etc/mylca/models.yaml",
 				Mode:         spritesdk.Some("0644"),
@@ -191,44 +222,24 @@ func provisionTemplateStep(execFn SpriteExecFunc) StepSpec {
 			}
 			rs.Logf("uploaded /etc/mylca/models.yaml (%d bytes)", len(cfg.ModelsYAML))
 
-			if promptsDir := strings.TrimSpace(cfg.Raw.PromptsDir); promptsDir != "" {
-				if entries, rErr := os.ReadDir(promptsDir); rErr == nil {
-					for _, ent := range entries {
-						if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".md") {
-							continue
-						}
-						data, fErr := os.ReadFile(filepath.Join(promptsDir, ent.Name()))
-						if fErr != nil {
-							return fmt.Errorf("read prompt %s: %w", ent.Name(), fErr)
-						}
-						dest := "/etc/mylca/prompts/" + ent.Name()
-						if _, wErr := sc.Sprites.Files.Write(ctx, tmplName, spritesdk.FileWriteParams{
-							Path:         dest,
-							Mode:         spritesdk.Some("0644"),
-							MkdirParents: spritesdk.Some(true),
-						}, bytes.NewReader(data)); wErr != nil {
-							return fmt.Errorf("upload prompt %s: %w", dest, wErr)
-						}
-					}
-					rs.Logf("uploaded Worker prompts from %s", promptsDir)
+			for _, name := range []string{"code.md", "output.md", "reply.md", "review.md", "shared.md"} {
+				data, err := os.ReadFile(filepath.Join(cfg.Raw.PromptsDir, name))
+				if err != nil {
+					return fmt.Errorf("read prompt %s: %w", name, err)
+				}
+				if len(bytes.TrimSpace(data)) == 0 {
+					return fmt.Errorf("empty prompt %s", name)
+				}
+				if _, err := sc.Sprites.Files.Write(ctx, tmplName, spritesdk.FileWriteParams{
+					Path:         "/etc/mylca/prompts/" + name,
+					Mode:         spritesdk.Some("0644"),
+					MkdirParents: spritesdk.Some(true),
+				}, bytes.NewReader(data)); err != nil {
+					return fmt.Errorf("upload prompt %s: %w", name, err)
 				}
 			}
-
-			if binPath := strings.TrimSpace(cfg.Raw.WorkerSidecarBinaryPath); binPath != "" {
-				f, oErr := os.Open(binPath)
-				if oErr != nil {
-					return fmt.Errorf("open worker-sidecar binary %s: %w", binPath, oErr)
-				}
-				_, wErr := sc.Sprites.Files.Write(ctx, tmplName, spritesdk.FileWriteParams{
-					Path:         "/usr/local/bin/worker-sidecar",
-					Mode:         spritesdk.Some("0755"),
-					MkdirParents: spritesdk.Some(true),
-				}, f)
-				_ = f.Close()
-				if wErr != nil {
-					return fmt.Errorf("upload worker-sidecar binary: %w", wErr)
-				}
-				rs.Logf("uploaded /usr/local/bin/worker-sidecar")
+			if err := uploadBinary(ctx, sc, tmplName, "worker-sidecar", cfg.Raw.WorkerSidecarBinaryPath, execFn, buildLinux); err != nil {
+				return err
 			}
 
 			// 3. Install Nix sandbox + toolchain and warm baseline devenv shell.
@@ -236,6 +247,23 @@ func provisionTemplateStep(execFn SpriteExecFunc) StepSpec {
 			rs.Logf("configuring Nix sandbox, CA trust and toolchain on %s", tmplName)
 			if err := execFn(ctx, sc, tmplName, templateNixInstallScript, logLine); err != nil {
 				return fmt.Errorf("install Nix/devenv toolchain on %s: %w", tmplName, err)
+			}
+			daemon, err := sc.Sprites.Services.Set(ctx, tmplName, "nix-daemon", spritesdk.ServiceDefinitionParams{
+				DesiredState: spritesdk.ServiceDesiredStateRunning,
+				Restart:      spritesdk.ServiceRestartAlways,
+				Process: spritesdk.Some(spritesdk.ServiceProcessParams{
+					Argv: spritesdk.Some([]string{"sudo", "unshare", "--mount", "--pid", "--fork", "--mount-proc",
+						"env", "NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt", "/nix/var/nix/profiles/default/bin/nix-daemon"}),
+				}),
+			})
+			if err != nil {
+				return fmt.Errorf("configure Nix daemon: %w", err)
+			}
+			if err := drainStream(daemon); err != nil {
+				return fmt.Errorf("start Nix daemon: %w", err)
+			}
+			if err := execFn(ctx, sc, tmplName, templateToolsScript, logLine); err != nil {
+				return fmt.Errorf("install Worker tools: %w", err)
 			}
 			rs.Logf("warming baseline devenv shell on %s", tmplName)
 			if err := execFn(ctx, sc, tmplName, templateWarmShellScript, logLine); err != nil {

@@ -6,12 +6,54 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
 
 	spritesdk "github.com/superfly/sprites-go/v2"
 )
+
+func TestBinaryDelivery(t *testing.T) {
+	cfg := sampleValidInstallConfig()
+	cfg.GlueRouterBinaryPath = t.TempDir()
+	cfg.WorkerSidecarBinaryPath = cfg.GlueRouterBinaryPath + "/missing"
+	_, errs := ValidateInstallConfig(cfg)
+	if errs["glue_router_binary_path"] == "" || errs["worker_sidecar_binary_path"] == "" {
+		t.Fatalf("invalid binary overrides accepted: %v", errs)
+	}
+	for machine, want := range map[string]string{"x86_64": "amd64", "aarch64": "arm64"} {
+		run := func(_ context.Context, _ *spritesdk.Client, _, _ string, emit func(string)) error {
+			emit(machine)
+			return nil
+		}
+		var got string
+		build := func(_ context.Context, name, arch, path string) error {
+			got = arch
+			return nil // no output: must fail before any upload/checkpoint
+		}
+		err := uploadBinary(t.Context(), nil, "worker-template", "worker-sidecar", "", run, build)
+		if got != want || err == nil || !strings.Contains(err.Error(), "worker-sidecar binary") {
+			t.Fatalf("arch=%q, missing output error=%v", got, err)
+		}
+	}
+}
+
+func TestTemplateToolchain(t *testing.T) {
+	for _, script := range []string{templateNixInstallScript, templateToolsScript, templateWarmShellScript, templateAuditScript} {
+		if out, err := exec.Command("bash", "-n", "-c", script).CombinedOutput(); err != nil {
+			t.Fatalf("invalid script: %s", out)
+		}
+	}
+	for _, required := range []string{"devenv", "direnv", "cachix", "git", "python313", "uv", "openhands-agent-server==1.73.1", nixpkgsRev} {
+		if !strings.Contains(templateToolsScript, required) {
+			t.Errorf("missing %s", required)
+		}
+	}
+	if !strings.Contains(templateWarmShellScript, "devenv shell --") || !strings.Contains(templateAuditScript, "127.0.0.1:8000/ready") {
+		t.Fatal("missing shell warm-up or Agent Server readiness gate")
+	}
+}
 
 func TestWorkerTemplateEnvContainsNoSecrets(t *testing.T) {
 	cfg, errs := ValidateInstallConfig(sampleValidInstallConfig())
@@ -56,6 +98,9 @@ func TestProvisionTemplateStepHappyPathAndFailedAuditAbortsCheckpoint(t *testing
 				_ = json.NewEncoder(w).Encode(map[string]any{"rules": []any{}})
 			case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/worker-template/fs/write":
 				_ = json.NewEncoder(w).Encode(map[string]any{"path": r.URL.Query().Get("path"), "size": 10})
+			case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/worker-template/services/nix-daemon":
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = w.Write([]byte(`{"type":"complete"}` + "\n"))
 			case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/worker-template/services/sidecar":
 				var svc map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&svc)
@@ -92,7 +137,8 @@ func TestProvisionTemplateStepHappyPathAndFailedAuditAbortsCheckpoint(t *testing
 		if len(errs) != 0 {
 			t.Fatalf("ValidateInstallConfig: %v", errs)
 		}
-		cfg.Raw.PromptsDir = "" // avoid disk dependency in unit test
+		cfg.Raw.PromptsDir = "../../deploy/prompts"
+		cfg.Raw.WorkerSidecarBinaryPath = "steps_template_test.go"
 
 		fakeExec := func(_ context.Context, _ *spritesdk.Client, _ string, script string, logLine func(string)) error {
 			if failAudit && strings.Contains(script, "pre-checkpoint secret") {
@@ -138,6 +184,9 @@ func TestProvisionTemplateStepHappyPathAndFailedAuditAbortsCheckpoint(t *testing
 		}
 		if done.Artifacts.CheckpointID != "v1-ckpt-42" {
 			t.Fatalf("CheckpointID = %q, want v1-ckpt-42", done.Artifacts.CheckpointID)
+		}
+		if sidecarEnv["MYLCA_AGENT_SERVER"] != "/opt/mylca/agent/bin/agent-server" {
+			t.Fatal("sidecar must manage the pinned loopback server")
 		}
 		if sidecarEnv["GITHUB_API_CONNECTOR_ID"] != "conn_api" || sidecarEnv["GITHUB_GIT_CONNECTOR_ID"] != "conn_git" {
 			t.Fatalf("unexpected sidecar env: %+v", sidecarEnv)

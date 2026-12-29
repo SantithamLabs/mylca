@@ -64,6 +64,8 @@ func TestProvisionOrchestratorStepGrantsStatePreservationAndCron(t *testing.T) {
 				"backend": "sprites_2",
 				"url":     "https://orchestrator.sprites.app",
 			})
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/orchestrator/fs/write":
+			_, _ = w.Write([]byte(`{"size":10}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/tokens":
 			_ = json.NewDecoder(r.Body).Decode(&tokenPayload)
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -127,6 +129,7 @@ func TestProvisionOrchestratorStepGrantsStatePreservationAndCron(t *testing.T) {
 		t.Fatalf("ValidateInstallConfig: %v", errs)
 	}
 
+	cfg.Raw.GlueRouterBinaryPath = "steps_orchestrator_test.go"
 	fakeExec := func(_ context.Context, _ *spritesdk.Client, _ string, script string, _ func(string)) error {
 		if strings.Contains(script, "rm ") {
 			t.Errorf("reprovisioning must not remove existing state: %q", script)

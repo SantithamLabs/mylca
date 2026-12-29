@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 
@@ -163,22 +162,11 @@ func provisionOrchestratorStep(execFn SpriteExecFunc) StepSpec {
 				return fmt.Errorf("prepare persistent storage on %s: %w", orchName, err)
 			}
 
-			// Upload optional glue-router binary.
-			if binPath := strings.TrimSpace(cfg.Raw.GlueRouterBinaryPath); binPath != "" {
-				f, oErr := os.Open(binPath)
-				if oErr != nil {
-					return fmt.Errorf("open glue-router binary %s: %w", binPath, oErr)
-				}
-				_, wErr := sc.Sprites.Files.Write(ctx, orchName, spritesdk.FileWriteParams{
-					Path:         "/usr/local/bin/glue-router",
-					Mode:         spritesdk.Some("0755"),
-					MkdirParents: spritesdk.Some(true),
-				}, f)
-				_ = f.Close()
-				if wErr != nil {
-					return fmt.Errorf("upload glue-router binary: %w", wErr)
-				}
-				rs.Logf("uploaded /usr/local/bin/glue-router")
+			if err := uploadBinary(ctx, sc, orchName, "glue-router", cfg.Raw.GlueRouterBinaryPath, execFn, buildLinux); err != nil {
+				return err
+			}
+			if err := execFn(ctx, sc, orchName, "test -x /usr/local/bin/glue-router", logLine); err != nil {
+				return fmt.Errorf("verify glue-router: %w", err)
 			}
 
 			// 2. Mint short-lived scoped SPRITES_API_TOKEN (read, fork, create in template/Worker namespace).
