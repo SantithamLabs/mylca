@@ -73,12 +73,33 @@
     });
   });
 
+  const cfgOrg = document.getElementById("cfg-fly-org");
+  const billingURL = document.getElementById("cfg-fly-billing-url");
+  let suggestedBillingURL = "";
+
+  function prefillBillingURL() {
+    if (billingURL.value !== suggestedBillingURL) return;
+    const slug = cfgOrg.value.trim();
+    suggestedBillingURL = slug
+      ? `https://fly.io/api/v1/organizations/${encodeURIComponent(slug)}/billing`
+      : "";
+    billingURL.value = suggestedBillingURL;
+  }
+
+  function setConfigOrg(slug) {
+    if (cfgOrg.value === slug) return;
+    cfgOrg.value = slug;
+    cfgOrg.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  cfgOrg.addEventListener("input", prefillBillingURL);
+  prefillBillingURL();
+
   // Authentication workflow
   function renderAuthStatus(status) {
     const srcEl = document.getElementById("auth-source-text");
     const emailEl = document.getElementById("auth-email-text");
     const select = document.getElementById("auth-org-select");
-    const cfgOrg = document.getElementById("cfg-fly-org");
 
     if (status.authenticated) {
       showBanner("auth-banner", "", "");
@@ -100,8 +121,8 @@
       if (org.slug === status.selected_org) opt.selected = true;
       select.appendChild(opt);
     });
-    if (select.value && cfgOrg && !cfgOrg.value) {
-      cfgOrg.value = select.value;
+    if (select.value && !cfgOrg.value) {
+      setConfigOrg(select.value);
     }
   }
 
@@ -138,10 +159,7 @@
 
   const authOrgSelect = document.getElementById("auth-org-select");
   if (authOrgSelect) {
-    authOrgSelect.addEventListener("change", () => {
-      const cfgOrg = document.getElementById("cfg-fly-org");
-      if (cfgOrg) cfgOrg.value = authOrgSelect.value;
-    });
+    authOrgSelect.addEventListener("change", () => setConfigOrg(authOrgSelect.value));
   }
 
   const btnCheckOrg = document.getElementById("btn-check-org");

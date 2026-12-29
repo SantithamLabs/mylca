@@ -180,7 +180,7 @@ devenv shell -- go run ./cmd/mylca-installer
 
 Run from the repository root. Leave the binary fields blank to build both Go commands for each Sprite's Linux architecture, or supply readable local Linux binaries. The template installs the pinned tools, warms a baseline `devenv` shell and starts the loopback Agent Server through the sidecar before checkpointing.
 
-Set `FLY_BILLING_URL` to the selected organization's usage endpoint and, if needed, provide a separate read-only `FLY_BILLING_TOKEN`. Use HTTPS for remote endpoints. The installer checks the current period's gross `usage_cents` before credits. Without a billing endpoint, new turns stay queued.
+The installer pre-fills `FLY_BILLING_URL` from the Fly organization slug. Override it if you use a custom HTTPS billing endpoint. If the endpoint requires authentication, provide a separate read-only `FLY_BILLING_TOKEN`. The installer checks the current period's gross `usage_cents` before credits. Without a working billing endpoint, new turns stay queued.
 
 Verification checks Connector isolation, private routes, loopback Agent Server access, sandboxed Nix builds, HTTPS and host egress policy. The orchestrator destroys the disposable Worker even after a failed check. If its destroy grant fails, remove the named Worker manually before retrying.
 
