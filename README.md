@@ -29,6 +29,8 @@ The router initializes its SQLite database before listening. The default path is
 
 ## Enable assignment and review routing
 
+Start with [GitHub organization setup and repository onboarding](docs/github-onboarding.md). The runbook covers fork CI policy, first assignment, access removal, credential rotation and provider quotas.
+
 Set `GITHUB_API_CONNECTOR_ID` to the non-secret ID of the bot's GitHub OAuth connection on the orchestrator Sprite. Grant access to the [API routes in the spec](docs/SPEC.md#41-github-connectors-and-network). The scheduler discovers the connection through the [Sprites gateway](https://docs.fly.io/sprites/sprites-2/connectors) and checks the bot login before routing. Missing or unavailable connections leave affected deliveries pending. Webhook intake and PR closure handling continue independently. Keep GitHub tokens outside the router.
 
 Grant the bot Read access to each opted-in public or private repository in the configured organization. For public repositories the scheduler also checks the bot's explicit grants. New tasks use the `DEFAULT_MODEL` alias, which defaults to `gemini-flash-lite`. Set it to match the Worker deployment.
@@ -188,7 +190,7 @@ Preflight checks the bot's classic PAT (exactly `repo` and `workflow`), canonica
 
 For organization and repository policies, supply a separate operator token with read access to organization and repository administration, Actions settings and organization webhooks. The installer makes only GitHub GET requests with this credential; it is not saved in run state or sent to Fly. Leave it blank to review privileged settings manually. Never give the bot administrator permissions.
 
-Set organization base permissions to **No permission**, allow private forks into the bot's personal account and grant **Read** only on intended upstreams. Review enterprise, SSO, OAuth and classic PAT restrictions. Require approval for all external contributors on public repositories and for private fork PR workflows. Keep write tokens, secrets and variables out of unprivileged `pull_request` jobs; disable Actions on bot forks. Inspect non-default PR bases separately.
+Use the [onboarding checklist](docs/github-onboarding.md#before-granting-access-to-a-repository) to resolve findings before granting Read access. Review [credentials and spending](docs/github-onboarding.md#credentials-and-spending) before the first token expires.
 
 After setting up the signed organization webhook, use **Refresh GitHub checks** in Verification Summary with the operator token. It checks the actual deployment URL, JSON content type, activation and subscriptions without sending deliveries. Verify signing and deduplication separately with live delivery and redelivery. Test assignment, rename and access revocation on both public and private repositories.
 
