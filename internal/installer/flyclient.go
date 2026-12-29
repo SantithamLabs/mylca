@@ -105,7 +105,7 @@ func NewFlyClient(opts FlyClientOptions) (*FlyClient, error) {
 	}
 
 	sdkClient := spritesdk.NewClient(
-		spritesdk.WithToken(token),
+		spritesdk.WithToken(bareFlyToken(token)),
 		spritesdk.WithBaseURL(spritesBase),
 		spritesdk.WithHTTPClient(sdkHTTPClient),
 		spritesdk.WithHeader("Sprites-Api-Version", RequiredSpritesAPIVer),
@@ -141,7 +141,7 @@ func (c *FlyClient) SpritesForOrg(orgSlug string) *spritesdk.Client {
 		Timeout: c.httpClient.Timeout,
 	}
 	return spritesdk.NewClient(
-		spritesdk.WithToken(c.token),
+		spritesdk.WithToken(bareFlyToken(c.token)),
 		spritesdk.WithBaseURL(c.spritesBaseURL),
 		spritesdk.WithHTTPClient(sdkHTTPClient),
 		spritesdk.WithHeader("Sprites-Api-Version", RequiredSpritesAPIVer),
@@ -246,6 +246,16 @@ func (c *FlyClient) CheckSpritesAvailability(ctx context.Context, orgSlug string
 		SpriteCount:  len(listResp.Sprites),
 		Message:      fmt.Sprintf("Sprites 2 reachable (%d existing sprites)", len(listResp.Sprites)),
 	}, nil
+}
+
+// fly tokens create org includes the scheme; the Sprites SDK supplies its own.
+func bareFlyToken(token string) string {
+	for _, prefix := range []string{"FlyV1 ", "Bearer "} {
+		if raw, ok := strings.CutPrefix(token, prefix); ok {
+			return strings.TrimSpace(raw)
+		}
+	}
+	return token
 }
 
 func flyAuthHeader(token string) string {

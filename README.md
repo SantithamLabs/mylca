@@ -182,4 +182,10 @@ Set `FLY_BILLING_URL` to the selected organization's usage endpoint and, if need
 
 Verification checks Connector isolation, private routes, loopback Agent Server access, sandboxed Nix builds, HTTPS and host egress policy. The orchestrator destroys the disposable Worker even after a failed check. If its destroy grant fails, remove the named Worker manually before retrying.
 
-The installer binds strictly to `127.0.0.1` (default port `8090`), prints the local URL and opens your browser automatically. Pass `--port 0` to pick an available port or `--no-open` to suppress launching the browser. It detects `FLY_API_TOKEN`, `~/.fly/config.yml` or `flyctl auth token`, validates configuration against `internal/config`, runs a read-only preflight check, streams redacted provisioning progress over Server-Sent Events and smoke-tests the deployment with a disposable Worker before printing the GitHub organization webhook handoff summary.
+The installer checks `FLY_API_TOKEN` first, then the saved login in `~/.fly/config.yml`. It never creates a token during discovery. To use a short-lived organization token instead, run this before launching the installer, replacing `ORG` with your organization slug:
+
+```sh
+export FLY_API_TOKEN="$(fly tokens create org --org ORG --expiry 1h)"
+```
+
+Keep the `FlyV1 ` prefix when pasting a token into the UI. The installer binds strictly to `127.0.0.1` (default port `8090`), prints the local URL and opens your browser automatically. Pass `--port 0` to pick an available port or `--no-open` to suppress launching the browser. It validates configuration against `internal/config`, runs a read-only preflight check, streams redacted provisioning progress over Server-Sent Events and smoke-tests the deployment with a disposable Worker before printing the GitHub organization webhook handoff summary.

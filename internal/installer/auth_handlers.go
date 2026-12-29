@@ -38,19 +38,15 @@ type authSession struct {
 }
 
 func newAuthSession(opts Options) *authSession {
-	detector := opts.CredentialDetector
-	if detector.LookupEnv == nil && detector.UserHomeDir == nil && detector.ReadFile == nil && detector.LookPath == nil && detector.RunFlyAuthToken == nil {
-		detector = DefaultCredentialDetector()
-	}
 	return &authSession{
-		detector:       detector,
+		detector:       opts.CredentialDetector,
 		graphqlURL:     opts.FlyGraphQLURL,
 		spritesBaseURL: opts.SpritesBaseURL,
 		httpClient:     opts.HTTPClient,
 	}
 }
 
-func (a *authSession) ensureDetected(ctx context.Context) {
+func (a *authSession) ensureDetected() {
 	a.mu.Lock()
 	if a.initialized {
 		a.mu.Unlock()
@@ -60,7 +56,7 @@ func (a *authSession) ensureDetected(ctx context.Context) {
 	detector := a.detector
 	a.mu.Unlock()
 
-	cred, _ := detector.Detect(ctx)
+	cred := detector.Detect()
 	if cred.Token == "" {
 		a.mu.Lock()
 		a.cred = cred
@@ -124,7 +120,7 @@ func (a *authSession) setSelectedOrg(org string) {
 }
 
 func (a *authSession) status(ctx context.Context) AuthStatusResponse {
-	a.ensureDetected(ctx)
+	a.ensureDetected()
 	client, cred, selectedOrg := a.currentClient()
 	resp := AuthStatusResponse{
 		Authenticated: false,
@@ -199,7 +195,7 @@ func (s *Server) handleAuthCheckOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.auth.ensureDetected(r.Context())
+	s.auth.ensureDetected()
 	client, _, _ := s.auth.currentClient()
 	if client == nil {
 		writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())

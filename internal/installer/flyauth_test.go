@@ -13,7 +13,7 @@ import (
 )
 
 func TestCredentialDetectorPrecedenceAndMalformedConfig(t *testing.T) {
-	t.Run("FLY_API_TOKEN takes precedence over flyctl config and cli", func(t *testing.T) {
+	t.Run("FLY_API_TOKEN takes precedence over flyctl config", func(t *testing.T) {
 		d := CredentialDetector{
 			LookupEnv: func(k string) (string, bool) {
 				if k == "FLY_API_TOKEN" {
@@ -23,15 +23,8 @@ func TestCredentialDetectorPrecedenceAndMalformedConfig(t *testing.T) {
 			},
 			UserHomeDir: func() (string, error) { return "/home/dev", nil },
 			ReadFile:    func(string) ([]byte, error) { return []byte("access_token: fm2_cfg_token\n"), nil },
-			LookPath:    func(string) (string, error) { return "/usr/local/bin/flyctl", nil },
-			RunFlyAuthToken: func(context.Context, string) (string, error) {
-				return "fm2_cli_token\n", nil
-			},
 		}
-		got, err := d.Detect(context.Background())
-		if err != nil {
-			t.Fatalf("Detect: %v", err)
-		}
+		got := d.Detect()
 		if got.Token != "fm2_env_token" || got.Source != TokenSourceEnv {
 			t.Fatalf("got %+v, want env token", got)
 		}
@@ -47,55 +40,32 @@ func TestCredentialDetectorPrecedenceAndMalformedConfig(t *testing.T) {
 				}
 				return []byte("access_token: fm2_cfg_token\n"), nil
 			},
-			LookPath: func(string) (string, error) { return "/usr/local/bin/flyctl", nil },
-			RunFlyAuthToken: func(context.Context, string) (string, error) {
-				return "fm2_cli_token", nil
-			},
 		}
-		got, err := d.Detect(context.Background())
-		if err != nil {
-			t.Fatalf("Detect: %v", err)
-		}
+		got := d.Detect()
 		if got.Token != "fm2_cfg_token" || got.Source != TokenSourceFlyConfig {
 			t.Fatalf("got %+v, want flyctl config token", got)
 		}
 	})
 
-	t.Run("falls back to flyctl auth token when config.yml is malformed", func(t *testing.T) {
+	t.Run("malformed config requests manual authentication", func(t *testing.T) {
 		d := CredentialDetector{
 			LookupEnv:   func(string) (string, bool) { return "", false },
 			UserHomeDir: func() (string, error) { return "/home/dev", nil },
-			ReadFile:    func(string) ([]byte, error) { return []byte(":::not valid yaml\t["), nil },
-			LookPath: func(bin string) (string, error) {
-				if bin == "flyctl" {
-					return "/usr/local/bin/flyctl", nil
-				}
-				return "", errors.New("not found")
-			},
-			RunFlyAuthToken: func(context.Context, string) (string, error) {
-				return "fm2_cli_token\n", nil
-			},
+			ReadFile:    func(string) ([]byte, error) { return []byte("access_token: ["), nil },
 		}
-		got, err := d.Detect(context.Background())
-		if err != nil {
-			t.Fatalf("Detect: %v", err)
-		}
-		if got.Token != "fm2_cli_token" || got.Source != TokenSourceFlyCLI {
-			t.Fatalf("got %+v, want flyctl cli token", got)
+		got := d.Detect()
+		if got.Token != "" || got.Source != TokenSourceNone || !strings.Contains(got.Detail, "malformed") {
+			t.Fatalf("unexpected malformed config result: %+v", got)
 		}
 	})
 
-	t.Run("returns TokenSourceNone when config missing and flyctl unavailable", func(t *testing.T) {
+	t.Run("returns TokenSourceNone when config missing", func(t *testing.T) {
 		d := CredentialDetector{
 			LookupEnv:   func(string) (string, bool) { return "", false },
 			UserHomeDir: func() (string, error) { return "/home/dev", nil },
 			ReadFile:    func(string) ([]byte, error) { return nil, os.ErrNotExist },
-			LookPath:    func(string) (string, error) { return "", errors.New("not found") },
 		}
-		got, err := d.Detect(context.Background())
-		if err != nil {
-			t.Fatalf("Detect: %v", err)
-		}
+		got := d.Detect()
 		if got.Token != "" || got.Source != TokenSourceNone {
 			t.Fatalf("got %+v, want empty none", got)
 		}
@@ -129,6 +99,9 @@ func TestFlyClientIdentityOrgsAndSpritesHeaderEnforcement(t *testing.T) {
 
 	var seenVersion, seenOrg string
 	spritesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fm2_valid_token" {
+			t.Error("Sprites SDK must receive a bare credential")
+		}
 		seenVersion = r.Header.Get("Sprites-Api-Version")
 		seenOrg = r.Header.Get("Fly-Organization")
 		if r.URL.Path != "/v1/sprites" {
@@ -146,7 +119,7 @@ func TestFlyClientIdentityOrgsAndSpritesHeaderEnforcement(t *testing.T) {
 
 	t.Run("verifies identity and checks Sprites 2 with required headers", func(t *testing.T) {
 		client, err := NewFlyClient(FlyClientOptions{
-			Token:          "fm2_valid_token",
+			Token:          "FlyV1 fm2_valid_token",
 			GraphQLURL:     gqlServer.URL,
 			SpritesBaseURL: spritesServer.URL,
 		})

@@ -279,7 +279,7 @@ func (s *Server) handlePreflight(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.auth.ensureDetected(r.Context())
+	s.auth.ensureDetected()
 	client, _, _ := s.auth.currentClient()
 	if client == nil {
 		writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
