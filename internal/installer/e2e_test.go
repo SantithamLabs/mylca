@@ -54,7 +54,10 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 
 	// Stateful mock Sprites 2 control-plane.
 	var mu sync.Mutex
-	spritesState := map[string]map[string]any{}
+	// A prior install checkpointed the template, then failed on the orchestrator.
+	spritesState := map[string]map[string]any{
+		"worker-template": {"id": "sp_worker-template", "name": "worker-template", "backend": "sprites_2", "status": "cold"},
+	}
 	var forkedWorkers []string
 	var deletedWorkers []string
 	failures := []string{"ambiguous", "isolation", "sandbox", "https", "egress", "destroy"}
@@ -136,8 +139,20 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 			_, _ = w.Write([]byte(`{"type":"complete"}` + "\n"))
 
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/checkpoint"):
+			var checkpoint struct {
+				ID string `json:"id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&checkpoint); err != nil {
+				http.Error(w, "invalid checkpoint request", http.StatusBadRequest)
+				return
+			}
+			if checkpoint.ID == "v1" {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, `{"error":"checkpoint_already_exists"}`)
+				return
+			}
 			w.Header().Set("Content-Type", "application/x-ndjson")
-			_, _ = w.Write([]byte(`{"type":"info","data":"ID: v1-e2e"}` + "\n"))
+			_, _ = io.WriteString(w, `{"type":"info","data":"ID: v2"}`+"\n")
 
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/stop"):
 			name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/sprites/"), "/stop")
@@ -150,6 +165,10 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/fork"):
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["id"] != "v2" {
+				http.NotFound(w, r)
+				return
+			}
 			newName, _ := body["new_sprite_name"].(string)
 			forkedWorkers = append(forkedWorkers, newName)
 			spritesState[newName] = map[string]any{"id": "sp_" + newName, "name": newName, "backend": "sprites_2", "status": "running"}
@@ -351,7 +370,7 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 	if finalSnap.Artifacts.WebhookURL != publicOrch.URL+"/webhooks/github" {
 		t.Fatalf("unexpected WebhookURL: %q", finalSnap.Artifacts.WebhookURL)
 	}
-	if finalSnap.Artifacts.CheckpointID != "v1-e2e" || len(finalSnap.Artifacts.Grants) != 4 {
+	if finalSnap.Artifacts.CheckpointID != "v2" || len(finalSnap.Artifacts.Grants) != 4 {
 		t.Fatalf("unexpected artifacts: %+v", finalSnap.Artifacts)
 	}
 

@@ -153,7 +153,7 @@ func provisionTemplateStep(execFn SpriteExecFunc) StepSpec {
 	return StepSpec{
 		ID:          "provision-template",
 		Title:       "Provision and checkpoint Nix Worker template",
-		Description: "Create/update worker-template on sprites_2, install Nix/devenv/OpenHands, audit secrets and create checkpoint v1.",
+		Description: "Create/update worker-template on sprites_2, install Nix/devenv/OpenHands, audit secrets and create a checkpoint.",
 		DependsOn:   []string{"provision-connectors"},
 		Run: func(ctx context.Context, rs *RunState) error {
 			if rs.Fly == nil {
@@ -301,20 +301,20 @@ func provisionTemplateStep(execFn SpriteExecFunc) StepSpec {
 				return fmt.Errorf("pre-checkpoint audit failed on %s (checkpoint aborted): %w", tmplName, err)
 			}
 
-			// 6. Create checkpoint v1 and capture returned checkpoint ID.
+			// 6. Let Sprites assign the next checkpoint ID so a fresh install run
+			// can update a template left by an earlier attempt.
 			ckptStream, err := sc.Sprites.Checkpoints.Create(ctx, tmplName, spritesdk.CheckpointCreateParams{
-				ID:      spritesdk.Some("v1"),
-				Comment: spritesdk.Some("mylca Nix/devenv Worker template checkpoint v1"),
+				Comment: spritesdk.Some("mylca Nix/devenv Worker template checkpoint"),
 			})
 			if err != nil {
-				return fmt.Errorf("create checkpoint v1 on %s: %w", tmplName, err)
+				return fmt.Errorf("create checkpoint on %s: %w", tmplName, err)
 			}
 			ckptID, err := consumeCheckpointStream(ckptStream, logLine)
 			if err != nil {
 				return fmt.Errorf("read checkpoint stream on %s: %w", tmplName, err)
 			}
 			if ckptID == "" {
-				ckptID = "v1"
+				return fmt.Errorf("checkpoint on %s did not return an ID", tmplName)
 			}
 			rs.UpdateArtifacts(func(a *RunArtifacts) {
 				a.CheckpointID = ckptID

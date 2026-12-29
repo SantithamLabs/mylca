@@ -331,7 +331,7 @@ Use one scheduler owner. On startup and during the sweep, drain webhook events, 
 
 ### 7.1 `devenv` / Nix Image & Workspace Setup (`worker-template`)
 
-Because target projects rely on `devenv` and Nix, `worker-template` pre-bakes the Nix toolchain into Checkpoint `v1` so forked Worker Sprites share copy-on-write disk blocks and keep `/nix/store` additions across sleep cycles:
+Because target projects rely on `devenv` and Nix, `worker-template` pre-bakes the Nix toolchain into a checkpoint so forked Worker Sprites share copy-on-write disk blocks and keep `/nix/store` additions across sleep cycles. The first checkpoint is `v1`; provisioning again creates the next version:
 
 - Install Nix with `experimental-features = nix-command flakes`, `sandbox = true` and `sandbox-fallback = false`, plus `devenv`, `direnv`, `cachix`, Git, Python/uv, the pinned Agent Server and `worker-sidecar`. Give the Nix daemon a private mount namespace with a fresh procfs so the sandbox can remount `/proc`.
 - Use the guest's system CA bundle for Nix client and daemon HTTPS downloads. On Ubuntu, use `/etc/ssl/certs/ca-certificates.crt`. [Nix TLS configuration](https://nix.dev/manual/nix/2.32/command-ref/conf-file#conf-ssl-cert-file)

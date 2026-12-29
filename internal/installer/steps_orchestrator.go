@@ -191,9 +191,11 @@ func provisionOrchestratorStep(execFn SpriteExecFunc) StepSpec {
 				orchResp = updated
 			}
 
-			// Ensure persistent storage directory exists without modifying existing state.db.
+			// /var/lib requires root to create the directory, but the router and
+			// sweeper need to write as the Sprite user. Leave its contents alone.
 			logLine := func(line string) { rs.Logf("%s", line) }
-			if err := execFn(ctx, sc, orchName, "mkdir -p "+orchestratorStateDir, logLine); err != nil {
+			prepareStateDir := `sudo -n install -d -m 0700 -o "$(id -u)" -g "$(id -g)" -- ` + orchestratorStateDir
+			if err := execFn(ctx, sc, orchName, prepareStateDir, logLine); err != nil {
 				return fmt.Errorf("prepare persistent storage on %s: %w", orchName, err)
 			}
 

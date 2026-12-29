@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -139,11 +142,23 @@ func TestProvisionOrchestratorStepGrantsStatePreservationAndCron(t *testing.T) {
 	}
 
 	cfg.Raw.GlueRouterBinaryPath = "steps_orchestrator_test.go"
-	fakeExec := func(_ context.Context, _ *spritesdk.Client, _ string, script string, _ func(string)) error {
-		if strings.Contains(script, "rm ") {
-			t.Errorf("reprovisioning must not remove existing state: %q", script)
+	stateDir := filepath.Join(t.TempDir(), "orchestrator")
+	fakeExec := func(ctx context.Context, _ *spritesdk.Client, _ string, script string, logLine func(string)) error {
+		command, ok := strings.CutSuffix(script, " "+orchestratorStateDir)
+		if !ok {
+			return nil
 		}
-		return nil
+		// Model /var/lib requiring sudo, but run the real install on a local directory.
+		cmd := exec.CommandContext(ctx, "bash", "-c", `
+mkdir() { echo 'mkdir: Permission denied' >&2; return 1; }
+install() { echo 'install: Permission denied' >&2; return 1; }
+sudo() { test "$1" = -n || return 1; shift; command "$@"; }
+`+command+` "$1"`, "bash", stateDir)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			logLine(strings.TrimSpace(string(out)))
+		}
+		return err
 	}
 
 	eng := NewEngine(&Lifecycle{}, func(ValidatedConfig) []StepSpec {
@@ -179,6 +194,15 @@ func TestProvisionOrchestratorStepGrantsStatePreservationAndCron(t *testing.T) {
 	}
 	if !updatedExisting {
 		t.Errorf("expected existing orchestrator Sprite to be updated in place")
+	}
+	info, err := os.Stat(stateDir)
+	if err != nil || info.Mode().Perm() != 0700 {
+		t.Fatalf("expected a private state directory: %v, %v", info, err)
+	}
+	dbPath := filepath.Join(stateDir, "state.db")
+	state := "persistent router state"
+	if err := os.WriteFile(dbPath, []byte(state), 0600); err != nil {
+		t.Fatal(err)
 	}
 	if len(replacedGrants) != 1 || replacedGrants[0] != "orch-to-worker-sidecar" {
 		t.Errorf("replacedGrants = %v, want [orch-to-worker-sidecar]", replacedGrants)
@@ -221,5 +245,8 @@ func TestProvisionOrchestratorStepGrantsStatePreservationAndCron(t *testing.T) {
 	}
 	if done := waitForRunDone(t, eng, snap.ID); done.Status != RunSucceeded || cronWrites != 2 {
 		t.Fatalf("reprovision did not upsert the same Automation: status=%s, PUT count=%d", done.Status, cronWrites)
+	}
+	if got, err := os.ReadFile(dbPath); err != nil || string(got) != state {
+		t.Fatalf("reprovision changed the existing database: %q, %v", got, err)
 	}
 }
