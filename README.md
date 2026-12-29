@@ -192,7 +192,7 @@ For organization and repository policies, supply a separate operator token with 
 
 Use the [onboarding checklist](docs/github-onboarding.md#before-granting-access-to-a-repository) to resolve findings before granting Read access. Review [credentials and spending](docs/github-onboarding.md#credentials-and-spending) before the first token expires.
 
-After setting up the signed organization webhook, use **Refresh GitHub checks** in Verification Summary with the operator token. It checks the actual deployment URL, JSON content type, activation and subscriptions without sending deliveries. Verify signing and deduplication separately with live delivery and redelivery. Test assignment, rename and access revocation on both public and private repositories.
+[Connect the signed GitHub organization webhook](docs/github-webhook.md) using the handoff URL. Refresh GitHub checks to inspect the saved settings, then verify delivery and deduplication separately.
 
 ### Local Fly authentication
 

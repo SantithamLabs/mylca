@@ -15,7 +15,7 @@ Use a dedicated GitHub user for the bot. An organization owner sets the baseline
 
 Resolve **Failed** checks and rerun preflight. **Unverifiable** means the API did not establish the answer. Check the setting as an owner, review SSO and enterprise overrides, or retry after a rate limit. A missing repository in the report is not proof that access is correct. Compare the list with your intended grants. **Not applicable** may mean no repositories have been granted yet or no deployment URL exists. The installer requires verified bot and organization identities before it can proceed.
 
-After provisioning, configure the signed organization webhook using **Verification Summary**. Confirm that the Fly OAuth Connector resolves the bot on both roles, and that the Git Connector is restricted to `role=worker`, names beginning `wk-`, and only `/{org}/*` and `/{bot_login}/*`. Never add individual repository paths. See [Connector boundaries](SPEC.md#41-github-connectors-and-network).
+After provisioning, [connect the signed organization webhook](github-webhook.md) using **Verification Summary**. Confirm that the Fly OAuth Connector resolves the bot on both roles, and that the Git Connector is restricted to `role=worker`, names beginning `wk-`, and only `/{org}/*` and `/{bot_login}/*`. Never add individual repository paths. See [Connector boundaries](SPEC.md#41-github-connectors-and-network).
 
 ## Before granting access to a repository
 
