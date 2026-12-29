@@ -83,6 +83,8 @@ func TestProvisionConnectorsStepIdempotencyAndPolicies(t *testing.T) {
 	var gotGitPayload map[string]any
 	var gotGitPolicy map[string]any
 	var gotOAuthPolicy map[string]any
+	var gotOpenRouterKey string
+	var gotOpenRouterLabels []string
 	var existingCustom bool
 
 	spritesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -117,10 +119,19 @@ func TestProvisionConnectorsStepIdempotencyAndPolicies(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&gotGitPolicy)
 			_ = json.NewEncoder(w).Encode(map[string]any{"connection": map[string]any{"id": "conn_git_1", "provider": "custom_api"}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/oauth/connections/api_key":
-			var body map[string]any
+			var body struct {
+				Provider     string `json:"provider"`
+				APIKey       string `json:"api_key"`
+				AccessPolicy struct {
+					SpriteLabels []string `json:"sprite_labels"`
+				} `json:"access_policy"`
+			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			prov, _ := body["provider"].(string)
-			_ = json.NewEncoder(w).Encode(map[string]any{"connection": map[string]any{"id": "conn_" + prov, "provider": prov}})
+			if body.Provider == "openrouter" {
+				gotOpenRouterKey = body.APIKey
+				gotOpenRouterLabels = body.AccessPolicy.SpriteLabels
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"connection": map[string]any{"id": "conn_" + body.Provider, "provider": body.Provider}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -134,7 +145,15 @@ func TestProvisionConnectorsStepIdempotencyAndPolicies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewFlyClient: %v", err)
 	}
-	cfg, errs := ValidateInstallConfig(sampleValidInstallConfig())
+	in := sampleValidInstallConfig()
+	in.DefaultModel = "via-openrouter"
+	in.Models = []ModelEntry{{Alias: in.DefaultModel, ConnectorProvider: "openrouter", UpstreamModel: "openai/gpt-4.1-mini"}}
+	if _, errs := ValidateInstallConfig(in); errs["provider_api_keys.openrouter"] == "" {
+		t.Fatal("missing OpenRouter API key was accepted")
+	}
+	const openRouterKey = "sk-or-v1-fixture"
+	in.ProviderAPIKeys = map[string]string{"openrouter": openRouterKey}
+	cfg, errs := ValidateInstallConfig(in)
 	if len(errs) != 0 {
 		t.Fatalf("ValidateInstallConfig: %v", errs)
 	}
@@ -155,8 +174,14 @@ func TestProvisionConnectorsStepIdempotencyAndPolicies(t *testing.T) {
 	if done1.Artifacts.GitHubAPIConnectorID != "conn_gh" || done1.Artifacts.GitHubGitConnectorID != "conn_git_1" {
 		t.Fatalf("unexpected connector artifacts: %+v", done1.Artifacts)
 	}
-	if done1.Artifacts.ModelConnectorIDs["gemini"] != "conn_gemini" || done1.Artifacts.ModelConnectorIDs["openai"] != "conn_openai" {
+	if done1.Artifacts.ModelConnectorIDs["openrouter"] != "conn_openrouter" {
 		t.Fatalf("unexpected model connector artifacts: %+v", done1.Artifacts.ModelConnectorIDs)
+	}
+	if gotOpenRouterKey != openRouterKey || strings.Join(gotOpenRouterLabels, ",") != "role=worker" {
+		t.Fatal("OpenRouter Connector must receive the supplied key and be restricted to Workers")
+	}
+	if !strings.Contains(string(cfg.ModelsYAML), "upstream_model: openai/gpt-4.1-mini") || strings.Contains(string(cfg.ModelsYAML), openRouterKey) {
+		t.Fatal("Worker catalog must contain the full OpenRouter model ID and no key")
 	}
 	if gotGitPayload["base_api_url"] != "https://github.com" || gotGitPayload["auth_method"] != "header" || gotGitPayload["auth_header_prefix"] != "Basic" {
 		t.Fatalf("unexpected git connector payload: %+v", gotGitPayload)

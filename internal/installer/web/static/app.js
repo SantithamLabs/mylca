@@ -233,10 +233,18 @@
     row.appendChild(rm);
     modelsList.appendChild(row);
     syncProviderKeys();
+    return row;
   }
 
   const btnAddModel = document.getElementById("btn-add-model");
   if (btnAddModel) btnAddModel.addEventListener("click", () => addModelRow());
+  const btnAddOpenRouter = document.getElementById("btn-add-openrouter");
+  if (btnAddOpenRouter) {
+    btnAddOpenRouter.addEventListener("click", () => {
+      const row = addModelRow({ connector_provider: "openrouter" });
+      row?.querySelector('[data-model-field="alias"]').focus();
+    });
+  }
 
   const btnGenSecret = document.getElementById("btn-gen-secret");
   if (btnGenSecret) {

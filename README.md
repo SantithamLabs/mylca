@@ -184,6 +184,12 @@ Set `FLY_BILLING_URL` to the selected organization's usage endpoint and, if need
 
 Verification checks Connector isolation, private routes, loopback Agent Server access, sandboxed Nix builds, HTTPS and host egress policy. The orchestrator destroys the disposable Worker even after a failed check. If its destroy grant fails, remove the named Worker manually before retrying.
 
+### OpenRouter models
+
+In **Model Catalog**, click **Add OpenRouter Model**, choose an alias (for example, `openrouter-mini`), and enter the full OpenRouter model ID (for example, `openai/gpt-4.1-mini`). Choose a model that supports tool calling. Set the default alias to your new alias if desired. Remove the Gemini and OpenAI rows if you want an OpenRouter-only deployment; the installer only requests keys for providers in the catalog.
+
+Enter your OpenRouter API key in the write-only field. The installer provisions Fly's OpenRouter Connector for Workers; the key is not put in the Worker catalog or environment. For manual deployments, grant Workers access to one OpenRouter Connector and use `connector_provider: openrouter` and `upstream_model: openai/gpt-4.1-mini` in `deploy/models.yaml`.
+
 ### GitHub readiness
 
 Preflight checks the bot's classic PAT (exactly `repo` and `workflow`), canonical organization login and numeric ID, repositories visible to the bot, upstream permissions, default-branch checks and existing forks. It repeats these checks before provisioning. A failed check or unconfirmed identity blocks installation. **Unverifiable** means review the setting in GitHub; it is not a pass. **Not applicable** includes checks that must wait for deployment.

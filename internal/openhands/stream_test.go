@@ -15,6 +15,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/dkh/mylca/internal/config"
+	"github.com/dkh/mylca/internal/connectors"
 )
 
 // Local substitutes for the two streaming APIs. Agent Server owns model
@@ -34,6 +37,17 @@ func (s *streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	model := "openai"
 	switch {
 	case r.URL.Path == "/v1/chat/completions":
+	case r.URL.Path == "/api/v1/chat/completions":
+		model = "openrouter"
+		var request struct {
+			Model  string `json:"model"`
+			Stream bool   `json:"stream"`
+		}
+		if err := json.Unmarshal(data, &request); err != nil || request.Model != "openai/gpt-4.1-mini" || !request.Stream {
+			s.t.Errorf("unexpected OpenRouter request model or stream flag: %+v (%v)", request, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 	case strings.HasPrefix(r.URL.Path, "/v1beta/models/") && strings.HasSuffix(r.URL.Path, ":streamGenerateContent"):
 		model = "gemini"
 	default:
@@ -104,7 +118,7 @@ func TestPinnedStreams(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
 	defer cancel()
 	var prior string
-	for i, provider := range []string{"openai", "openai", "gemini"} {
+	for i, provider := range []string{"openai", "openai", "gemini", "openrouter"} {
 		turn := fmt.Sprintf("turn-%d", i)
 		t.Log("turn", turn, provider)
 		m := LLM{"openai/gpt-4.1-mini", gw.URL + "/v1", "unused", "chat", true, true}
@@ -114,6 +128,16 @@ func TestPinnedStreams(t *testing.T) {
 			}
 			m.Model = "gemini/gemini-2.5-flash"
 			m.BaseURL = gw.URL + "/v1beta"
+		}
+		if provider == "openrouter" {
+			var err error
+			m, err = configure(
+				config.Model{Provider: provider, Upstream: "openai/gpt-4.1-mini"},
+				connectors.ModelGateway{BaseURL: gw.URL, Endpoints: json.RawMessage(`["/api/v1/chat/completions"]`)},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 		gen, err := s.Ensure(ctx)
 		if err != nil {
@@ -155,7 +179,7 @@ func TestPinnedStreams(t *testing.T) {
 		}
 	}
 	b, err := os.ReadFile(filepath.Join(s.Client.root, "project", "calls.txt"))
-	if err != nil || string(b) != "openai\nopenai\ngemini\n" {
+	if err != nil || string(b) != "openai\nopenai\ngemini\nopenrouter\n" {
 		t.Fatal(string(b), err)
 	}
 }

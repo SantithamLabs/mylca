@@ -42,7 +42,11 @@ func configure(m config.Model, g connectors.ModelGateway) (LLM, error) {
 	if err != nil {
 		return LLM{}, err
 	}
-	llm.Model = "openai/" + m.Upstream
+	if m.Provider == "openrouter" {
+		llm.Model = "openrouter/" + m.Upstream
+	} else {
+		llm.Model = "openai/" + m.Upstream
+	}
 	llm.BaseURL = base + prefix
 	return llm, nil
 }

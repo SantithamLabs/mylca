@@ -133,7 +133,7 @@ if [ -d /workspace/project ] && [ -n "$(ls -A /workspace/project 2>/dev/null || 
   echo "AUDIT FAILED: /workspace/project is not empty" >&2
   exit 1
 fi
-for secret_var in GITHUB_TOKEN GH_TOKEN GITHUB_PAT FLY_API_TOKEN SPRITES_API_TOKEN OPENAI_API_KEY GEMINI_API_KEY; do
+for secret_var in GITHUB_TOKEN GH_TOKEN GITHUB_PAT FLY_API_TOKEN SPRITES_API_TOKEN OPENAI_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY OR_API_KEY; do
   if [ -n "${!secret_var:-}" ]; then
     echo "AUDIT FAILED: secret environment variable $secret_var is set" >&2
     exit 1
