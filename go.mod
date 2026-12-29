@@ -3,6 +3,7 @@ module github.com/dkh/mylca
 go 1.27.0
 
 require (
+	github.com/coder/websocket v1.8.16
 	github.com/google/go-github/v94 v94.0.0 // Pinned for webhook integration.
 	github.com/google/uuid v1.6.0
 	github.com/superfly/sprites-go/v2 v2.0.0-beta.1 // Pinned for scheduler integration.
@@ -14,7 +15,6 @@ require (
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
-	github.com/coder/websocket v1.8.16 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/go-querystring v1.2.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect

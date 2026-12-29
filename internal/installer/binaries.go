@@ -1,11 +1,17 @@
 package installer
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	spritesdk "github.com/superfly/sprites-go/v2"
 )
@@ -57,19 +63,61 @@ func uploadBinary(ctx context.Context, sc *spritesdk.Client, sprite, name, path 
 			return err
 		}
 	}
-	if err := checkBinary(path); err != nil {
-		return fmt.Errorf("%s binary: %w", name, err)
-	}
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s binary: %w", name, err)
 	}
 	defer f.Close()
-	_, err = sc.Sprites.Files.Write(ctx, sprite, spritesdk.FileWriteParams{
-		Path: "/usr/local/bin/" + name, Mode: spritesdk.Some("0755"), MkdirParents: spritesdk.Some(true),
-	}, f)
+	info, err := f.Stat()
 	if err != nil {
+		return fmt.Errorf("%s binary: %w", name, err)
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return fmt.Errorf("%s binary: expected a non-empty regular file", name)
+	}
+
+	dest := "/usr/local/bin/" + name
+	// An independent reader keeps the SDK's HTTP request from closing f or
+	// advancing the offset we need if the file endpoint rejects the upload.
+	_, err = sc.Sprites.Files.Write(ctx, sprite, spritesdk.FileWriteParams{
+		Path: dest, Mode: spritesdk.Some("0755"), MkdirParents: spritesdk.Some(true),
+	}, io.NewSectionReader(f, 0, info.Size()))
+	if err == nil {
+		return nil
+	}
+	var apiErr *spritesdk.Error
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusRequestEntityTooLarge {
 		return fmt.Errorf("upload %s: %w", name, err)
+	}
+
+	// Exec streams stdin in frames instead of sending one file-write request.
+	cmd := sc.Sprites.Exec.Command(sprite, "sudo", "-n", "--", "/bin/bash", "-c",
+		installStreamedBinary, "mylca-install", dest, strconv.FormatInt(info.Size(), 10))
+	cmd.Stdin = io.NewSectionReader(f, 0, info.Size())
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.RunStreaming(ctx); err != nil {
+		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+			return fmt.Errorf("stream %s after file upload returned HTTP 413: %w: %s", name, err, detail)
+		}
+		return fmt.Errorf("stream %s after file upload returned HTTP 413: %w", name, err)
 	}
 	return nil
 }
+
+// Keep the old executable in place until the complete replacement is ready.
+const installStreamedBinary = `set -euo pipefail
+dest=$1
+mkdir -p -- "$(dirname -- "$dest")"
+tmp=$(mktemp "${dest}.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+cat >"$tmp"
+size=$(wc -c <"$tmp")
+if (( size != $2 )); then
+  printf 'incomplete binary transfer: expected %s bytes, got %s\n' "$2" "$size" >&2
+  exit 1
+fi
+chmod 0755 "$tmp"
+test ! -d "$dest"
+mv -f -- "$tmp" "$dest"
+`
