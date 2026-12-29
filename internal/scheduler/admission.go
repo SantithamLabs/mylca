@@ -17,6 +17,7 @@ const (
 	DeferralDormantCleanupPending = "dormant_cleanup_pending"
 	DeferralGitHubAccessDenied    = "github_access_denied"
 	DeferralGitHubForkDenied      = "github_fork_denied"
+	DeferralGitHubPRDenied        = "github_pr_denied"
 	DeferralGitHubTransient       = "github_transient_error"
 
 	BillingObservationKey = "last_billing_observation"
@@ -70,7 +71,7 @@ func (s *Scheduler) admitLocked(ctx context.Context, bypassBillingBackoff bool) 
 	}
 	if occupied >= limit {
 		obsJSON := encodeJSON(map[string]any{
-			"occupied_slots":        occupied,
+			"occupied_slots":         occupied,
 			"max_concurrent_workers": limit,
 		})
 		for _, cand := range ready {
@@ -219,7 +220,8 @@ func (s *Scheduler) verifyTurnEligibility(ctx context.Context, task store.Task, 
 		}
 		return github.Repository{}, DeferralGitHubTransient, err
 	}
-	if mode == "CODE" {
+	reactivatingPR := task.PRNumber > 0 && (task.State == "DORMANT" || task.State == "PROVISIONING" && task.Generation > 1)
+	if mode == "CODE" || reactivatingPR && task.ForkRepoID > 0 {
 		if task.ForkRepoID <= 0 {
 			return github.Repository{}, DeferralGitHubForkDenied, github.Denied("missing stored fork identity")
 		}
@@ -227,6 +229,15 @@ func (s *Scheduler) verifyTurnEligibility(ctx context.Context, task store.Task, 
 			var denied github.Denied
 			if errors.As(err, &denied) {
 				return github.Repository{}, DeferralGitHubForkDenied, err
+			}
+			return github.Repository{}, DeferralGitHubTransient, err
+		}
+	}
+	if reactivatingPR {
+		if err := api.VerifyOpenPR(checkCtx, up, task.PRNumber, task.ForkRepoID, task.BranchName); err != nil {
+			var denied github.Denied
+			if errors.As(err, &denied) {
+				return github.Repository{}, DeferralGitHubPRDenied, err
 			}
 			return github.Repository{}, DeferralGitHubTransient, err
 		}

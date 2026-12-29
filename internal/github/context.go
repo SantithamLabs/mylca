@@ -61,7 +61,7 @@ func (api *API) LoadTurn(ctx context.Context, mode string, e Event) (TurnContext
 	t.Upstream, t.Base = up, e.BaseRef
 	code := mode == "CODE" || mode == "NOTICE"
 	if code {
-		if e.IssueNumber <= 0 || e.ForkRepoID <= 0 || t.Base == "" {
+		if e.IssueNumber <= 0 || e.ForkRepoID <= 0 || (e.PRNumber == 0 && t.Base == "") {
 			return t, Denied("missing coding target")
 		}
 		fork, err := api.lookupFork(ctx, up, e.ForkRepoID, "")
@@ -92,24 +92,13 @@ func (api *API) LoadTurn(ctx context.Context, mode string, e Event) (TurnContext
 	} else if (mode != "REVIEW" && mode != "REPLY") || e.ForkRepoID != 0 || e.IssueNumber != 0 {
 		return t, Denied("invalid human PR target")
 	}
-	n := e.PRNumber
-	if n <= 0 {
-		return t, Denied("missing PR")
-	}
-	pr, _, err := api.client.PullRequests.Get(ctx, up.Owner, up.Name, n)
+	pr, err := api.openPR(ctx, up, e.PRNumber, t.Fork.ID, t.Branch)
 	if err != nil {
-		return t, errors.New("PR unavailable")
+		return t, err
 	}
-	head, base := pr.GetHead(), pr.GetBase()
-	if pr.GetNumber() != n || pr.GetState() != "open" || base.GetRepo().GetID() != up.ID ||
-		base.GetRef() == "" || (t.Base != "" && base.GetRef() != t.Base) || head.GetSHA() == "" ||
-		pr.GetUser().GetLogin() == "" || code != api.isBot(pr.GetUser()) {
-		return t, Denied("PR target changed")
-	}
-	t.Base, t.HeadSHA, t.Title, t.Body = base.GetRef(), head.GetSHA(), pr.GetTitle(), pr.GetBody()
-	if code && (head.GetRepo().GetID() != t.Fork.ID || head.GetRef() != t.Branch) {
-		return t, Denied("unexpected fork branch")
-	}
+	// A turn starts from the live base and head; Recheck compares them against
+	// the target pinned at the start of this turn, not an older delivery.
+	t.Base, t.HeadSHA, t.Title, t.Body = pr.GetBase().GetRef(), pr.GetHead().GetSHA(), pr.GetTitle(), pr.GetBody()
 	if mode == "REVIEW" {
 		requested := false
 		for _, u := range pr.RequestedReviewers {
@@ -126,6 +115,33 @@ func (api *API) LoadTurn(ctx context.Context, mode string, e Event) (TurnContext
 	}
 	err = api.feedback(ctx, &t, e)
 	return t, err
+}
+
+// VerifyOpenPR checks the recorded target before reactivating a Worker. A
+// nonzero fork ID identifies a bot PR and binds it to the recorded branch.
+func (api *API) VerifyOpenPR(ctx context.Context, up Repository, number int, forkID int64, branch string) error {
+	_, err := api.openPR(ctx, up, number, forkID, branch)
+	return err
+}
+
+func (api *API) openPR(ctx context.Context, up Repository, number int, forkID int64, branch string) (*gh.PullRequest, error) {
+	if number <= 0 {
+		return nil, Denied("missing PR")
+	}
+	pr, _, err := api.client.PullRequests.Get(ctx, up.Owner, up.Name, number)
+	if err != nil {
+		return nil, errors.New("PR unavailable")
+	}
+	head, base := pr.GetHead(), pr.GetBase()
+	botPR := forkID != 0
+	if pr.GetNumber() != number || pr.GetState() != "open" || base.GetRepo().GetID() != up.ID ||
+		base.GetRef() == "" || head.GetSHA() == "" || pr.GetUser().GetLogin() == "" || botPR != api.isBot(pr.GetUser()) {
+		return nil, Denied("PR target changed")
+	}
+	if botPR && (head.GetRepo().GetID() != forkID || head.GetRef() != branch) {
+		return nil, Denied("unexpected fork branch")
+	}
+	return pr, nil
 }
 
 func (api *API) feedback(ctx context.Context, t *TurnContext, e Event) error {

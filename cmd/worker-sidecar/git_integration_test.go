@@ -36,7 +36,7 @@ type workerFixture struct {
 	dropPush, reject, revokeAfterPush atomic.Bool
 	pushes                            atomic.Int32
 	writes                            int
-	prBody                            string
+	prBody, prBase                    string
 	reviews, inline, general          []map[string]any
 }
 
@@ -47,7 +47,7 @@ func (f *workerFixture) clean(b []byte) {
 }
 
 func newWorkerFixture(t *testing.T) *workerFixture {
-	f := &workerFixture{t: t, root: t.TempDir(), token: "ghp_syntheticGatewayOnly012345"}
+	f := &workerFixture{t: t, root: t.TempDir(), token: "ghp_syntheticGatewayOnly012345", prBase: "main"}
 	f.basic = base64.StdEncoding.EncodeToString([]byte("bot:" + f.token))
 	// Record the arguments seen by Git itself, including subprocesses.
 	bin := t.TempDir()
@@ -214,7 +214,7 @@ func (f *workerFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			state = "closed"
 		}
 		body, _ := json.Marshal(f.prBody)
-		pr := fmt.Sprintf(`{"number":9,"state":%q,"user":%s,"base":{"ref":"main","repo":{"id":1}},"head":{"ref":"mylca/issue-7","repo":{"id":2},"sha":%q},"body":%s}`, state, botJSON, f.head(), body)
+		pr := fmt.Sprintf(`{"number":9,"state":%q,"user":%s,"base":{"ref":%q,"repo":{"id":1}},"head":{"ref":"mylca/issue-7","repo":{"id":2},"sha":%q},"body":%s}`, state, botJSON, f.prBase, f.head(), body)
 		if path == "pulls" {
 			pr = "[" + pr + "]"
 		}
@@ -417,6 +417,27 @@ func (f *workerFixture) run(id, mode, outcome string, e github.Event, change fun
 		t.Fatal(err)
 	}
 	return res
+}
+
+func TestFreshWorkerHydratesRetargetedPR(t *testing.T) {
+	f := newWorkerFixture(t)
+	f.prBase = "release"
+	testgit.Git(t, f.git.Up, "update-ref", "refs/heads/release", f.git.Main)
+	testgit.Git(t, f.git.Fork, "update-ref", forkRef, f.git.Main)
+	turn := dispatch{TurnID: "reactivated", Mode: "CODE", Event: github.Event{
+		RepoID: 1, ForkRepoID: 2, IssueNumber: 7, PRNumber: 9, BaseRef: "main",
+	}}
+	w := workspaceManager{f.root, &fakeProcessManager{exited: true}}
+	var progress turnProgress
+	if err := w.prepare(t.Context(), turn, f.access(), &progress); err != nil {
+		t.Fatal(err)
+	}
+	if progress.Target.Base != "release" || progress.InputHeadSHA != f.git.Main {
+		t.Fatalf("prepared stale target or head: %+v", progress)
+	}
+	if head := testgit.Git(t, filepath.Join(f.root, "project"), "rev-parse", "HEAD"); head != f.git.Main {
+		t.Fatalf("fresh checkout head = %s", head)
+	}
 }
 
 func TestWorkerGitPublication(t *testing.T) {

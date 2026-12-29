@@ -145,7 +145,7 @@ func (s *Scheduler) recoverTurnLocked(ctx context.Context, ct store.ClaimedTurn)
 		}
 		// Recheck live bot access and stored fork before resuming provisioning/dispatch.
 		if _, reason, err := s.verifyTurnEligibility(ctx, ct.Task, ct.Turn.Mode); err != nil {
-			if reason == DeferralGitHubAccessDenied || reason == DeferralGitHubForkDenied {
+			if reason == DeferralGitHubAccessDenied || reason == DeferralGitHubForkDenied || reason == DeferralGitHubPRDenied {
 				if requeued, rerr := s.state.RequeueUndispatchedTurn(ctx, ct.Turn.ID); rerr == nil && requeued {
 					_ = s.state.RecordTurnDeferral(ctx, store.TurnDeferral{
 						TurnID:     ct.Turn.ID,
