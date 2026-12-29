@@ -240,6 +240,15 @@
       row.appendChild(lbl);
     });
 
+    const alias = row.querySelector('[data-model-field="alias"]');
+    const provider = row.querySelector('[data-model-field="connector_provider"]');
+    const upstream = row.querySelector('[data-model-field="upstream_model"]');
+    upstream.addEventListener("change", () => {
+      if (provider.value.trim() !== "openrouter" || alias.value.trim()) return;
+      const match = /^[^/\s]+\/([^/\s]+)$/.exec(upstream.value.trim());
+      if (match) alias.value = match[1];
+    });
+
     const rm = document.createElement("button");
     rm.type = "button";
     rm.className = "btn btn-secondary";
@@ -260,7 +269,7 @@
   if (btnAddOpenRouter) {
     btnAddOpenRouter.addEventListener("click", () => {
       const row = addModelRow({ connector_provider: "openrouter" });
-      row?.querySelector('[data-model-field="alias"]').focus();
+      row?.querySelector('[data-model-field="upstream_model"]').focus();
     });
   }
 

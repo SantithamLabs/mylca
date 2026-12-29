@@ -186,7 +186,7 @@ Verification checks Connector isolation, private routes, loopback Agent Server a
 
 ### OpenRouter models
 
-In **Model Catalog**, click **Add OpenRouter Model**, choose an alias (for example, `openrouter-mini`), and enter the full OpenRouter model ID (for example, `openai/gpt-4.1-mini`). Choose a model that supports tool calling. Set the default alias to your new alias if desired. Remove the Gemini and OpenAI rows if you want an OpenRouter-only deployment; the installer only requests keys for providers in the catalog.
+In **Model Catalog**, click **Add OpenRouter Model** and enter the full OpenRouter model ID (for example, `openai/gpt-4.1-mini`). When you leave **Upstream Model**, an empty **Alias** fills with the part after the slash, such as `gpt-4.1-mini`. You can enter your own alias instead. Choose a model that supports tool calling. Set the default alias to your new alias if desired. Remove the Gemini and OpenAI rows if you want an OpenRouter-only deployment; the installer only requests keys for providers in the catalog.
 
 Enter your OpenRouter API key in the write-only field. The installer provisions Fly's OpenRouter Connector for Workers; the key is not put in the Worker catalog or environment. For manual deployments, grant Workers access to one OpenRouter Connector and use `connector_provider: openrouter` and `upstream_model: openai/gpt-4.1-mini` in `deploy/models.yaml`.
 
