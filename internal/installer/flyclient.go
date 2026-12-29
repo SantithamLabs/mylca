@@ -9,7 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	spritesdk "github.com/superfly/sprites-go/v2"
@@ -48,20 +51,25 @@ type SpritesAvailability struct {
 
 // FlyClientOptions configures a FlyClient wrapping sprites-go/v2 and Fly's API.
 type FlyClientOptions struct {
-	Token          string
-	GraphQLURL     string
-	SpritesBaseURL string
-	HTTPClient     *http.Client
+	Token            string
+	GraphQLURL       string
+	SpritesBaseURL   string
+	HTTPClient       *http.Client
+	MintSpritesToken func(ctx context.Context, orgSlug string) (string, error)
 }
 
 // FlyClient wraps the pinned sprites-go/v2 SDK alongside small typed HTTP
 // adapters for Fly organization discovery and control-plane headers.
 type FlyClient struct {
-	token          string
-	graphqlURL     string
-	spritesBaseURL string
-	httpClient     *http.Client
-	sprites        *spritesdk.Client
+	token            string
+	graphqlURL       string
+	spritesBaseURL   string
+	httpClient       *http.Client
+	sprites          *spritesdk.Client
+	mintSpritesToken func(ctx context.Context, orgSlug string) (string, error)
+
+	orgTokensMu sync.Mutex
+	orgTokens   map[string]string
 }
 
 // NewFlyClient constructs a FlyClient using the provided token.
@@ -111,12 +119,19 @@ func NewFlyClient(opts FlyClientOptions) (*FlyClient, error) {
 		spritesdk.WithHeader("Sprites-Api-Version", RequiredSpritesAPIVer),
 	)
 
+	mintFn := opts.MintSpritesToken
+	if mintFn == nil && spritesBase == DefaultSpritesBaseURL {
+		mintFn = defaultMintSpritesToken(token)
+	}
+
 	return &FlyClient{
-		token:          token,
-		graphqlURL:     graphqlURL,
-		spritesBaseURL: spritesBase,
-		httpClient:     httpClient,
-		sprites:        sdkClient,
+		token:            token,
+		graphqlURL:       graphqlURL,
+		spritesBaseURL:   spritesBase,
+		httpClient:       httpClient,
+		sprites:          sdkClient,
+		mintSpritesToken: mintFn,
+		orgTokens:        make(map[string]string),
 	}, nil
 }
 
@@ -135,8 +150,9 @@ func (c *FlyClient) SpritesForOrg(orgSlug string) *spritesdk.Client {
 	}
 	sdkHTTPClient := &http.Client{
 		Transport: &spritesHeaderTransport{
-			base: c.httpClient.Transport,
-			org:  orgSlug,
+			base:   c.httpClient.Transport,
+			org:    orgSlug,
+			client: c,
 		},
 		Timeout: c.httpClient.Timeout,
 	}
@@ -146,6 +162,33 @@ func (c *FlyClient) SpritesForOrg(orgSlug string) *spritesdk.Client {
 		spritesdk.WithHTTPClient(sdkHTTPClient),
 		spritesdk.WithHeader("Sprites-Api-Version", RequiredSpritesAPIVer),
 	)
+}
+
+func (c *FlyClient) cachedOrgToken(orgSlug string) string {
+	c.orgTokensMu.Lock()
+	defer c.orgTokensMu.Unlock()
+	return c.orgTokens[orgSlug]
+}
+
+func (c *FlyClient) mintAndCacheOrgToken(ctx context.Context, orgSlug string) (string, error) {
+	if c.mintSpritesToken == nil || orgSlug == "" {
+		return "", nil
+	}
+	c.orgTokensMu.Lock()
+	defer c.orgTokensMu.Unlock()
+	if tok := c.orgTokens[orgSlug]; tok != "" {
+		return tok, nil
+	}
+	tok, err := c.mintSpritesToken(ctx, orgSlug)
+	if err != nil {
+		return "", err
+	}
+	tok = bareFlyToken(strings.TrimSpace(tok))
+	if tok == "" {
+		return "", errors.New("minted Sprites token was empty")
+	}
+	c.orgTokens[orgSlug] = tok
+	return tok, nil
 }
 
 // VerifyIdentity checks the Fly.io API token and returns the authenticated
@@ -277,19 +320,90 @@ func parseAPIURL(raw string) (*url.URL, error) {
 }
 
 type spritesHeaderTransport struct {
-	base http.RoundTripper
-	org  string
+	base   http.RoundTripper
+	org    string
+	client *FlyClient
 }
 
 func (t *spritesHeaderTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	clone := req.Clone(req.Context())
-	clone.Header.Set("Sprites-Api-Version", RequiredSpritesAPIVer)
-	if t.org != "" {
-		clone.Header.Set("Fly-Organization", t.org)
-	}
 	base := t.base
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return base.RoundTrip(clone)
+
+	usedCached := false
+	clone := req.Clone(req.Context())
+	clone.Header.Set("Sprites-Api-Version", RequiredSpritesAPIVer)
+	if t.org != "" {
+		clone.Header.Set("Fly-Organization", t.org)
+		if t.client != nil {
+			if tok := t.client.cachedOrgToken(t.org); tok != "" {
+				clone.Header.Set("Authorization", "Bearer "+tok)
+				usedCached = true
+			}
+		}
+	}
+
+	resp, err := base.RoundTrip(clone)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized || usedCached || t.org == "" || t.client == nil || t.client.mintSpritesToken == nil {
+		return resp, err
+	}
+	if req.Body != nil && req.GetBody == nil {
+		return resp, nil
+	}
+
+	minted, mintErr := t.client.mintAndCacheOrgToken(req.Context(), t.org)
+	if mintErr != nil || minted == "" {
+		return resp, nil
+	}
+
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	_ = resp.Body.Close()
+
+	retry := req.Clone(req.Context())
+	if req.Body != nil {
+		body, bodyErr := req.GetBody()
+		if bodyErr != nil {
+			return nil, bodyErr
+		}
+		retry.Body = body
+	}
+	retry.Header.Set("Sprites-Api-Version", RequiredSpritesAPIVer)
+	retry.Header.Set("Fly-Organization", t.org)
+	retry.Header.Set("Authorization", "Bearer "+minted)
+	return base.RoundTrip(retry)
+}
+
+func defaultMintSpritesToken(flyToken string) func(ctx context.Context, orgSlug string) (string, error) {
+	return func(ctx context.Context, orgSlug string) (string, error) {
+		bin, err := exec.LookPath("fly")
+		if err != nil {
+			bin, err = exec.LookPath("flyctl")
+			if err != nil {
+				return "", fmt.Errorf("flyctl not found in PATH: %w", err)
+			}
+		}
+		cmd := exec.CommandContext(ctx, bin,
+			"tokens", "create", "sprites",
+			"--org", orgSlug,
+			"--name", "mylca-installer",
+			"--expiry", "1h",
+		)
+		env := make([]string, 0, len(os.Environ())+1)
+		for _, kv := range os.Environ() {
+			if strings.HasPrefix(kv, "FLY_API_TOKEN=") || strings.HasPrefix(kv, "FLY_ACCESS_TOKEN=") {
+				continue
+			}
+			env = append(env, kv)
+		}
+		cmd.Env = append(env, "FLY_API_TOKEN="+flyToken)
+
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			return "", fmt.Errorf("mint Sprites token for %s: %w (%s)", orgSlug, err, strings.TrimSpace(stderr.String()))
+		}
+		return strings.TrimSpace(stdout.String()), nil
+	}
 }

@@ -95,3 +95,47 @@ func TestRunOpensBrowserByDefault(t *testing.T) {
 		t.Fatalf("run returned error: %v", err)
 	}
 }
+
+func TestRunPrintsTokenHintOnlyWhenFlyAPITokenUnset(t *testing.T) {
+	runOnce := func(token string) string {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		var stdout syncBuffer
+		done := make(chan error, 1)
+		go func() {
+			done <- run(ctx, []string{"--port", "0", "--no-open"}, cliDeps{
+				stdout: &stdout,
+				logger: log.New(&bytes.Buffer{}, "", 0),
+				lookupEnv: func(k string) (string, bool) {
+					if k == "FLY_API_TOKEN" && token != "" {
+						return token, true
+					}
+					return "", false
+				},
+			})
+		}()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if strings.Contains(stdout.String(), "http://127.0.0.1:") {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("run returned error: %v", err)
+		}
+		return stdout.String()
+	}
+
+	unsetOut := runOnce("")
+	if !strings.Contains(unsetOut, `export FLY_API_TOKEN="$(fly tokens create org --org ORG --expiry 1h)"`) {
+		t.Fatalf("expected token creation command in stdout when unset, got:\n%s", unsetOut)
+	}
+
+	setOut := runOnce("FlyV1 fm2_example")
+	if strings.Contains(setOut, "FLY_API_TOKEN is not set") {
+		t.Fatalf("did not expect token hint when FLY_API_TOKEN is set, got:\n%s", setOut)
+	}
+}

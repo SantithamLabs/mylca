@@ -223,9 +223,12 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 		GitHubAPIBaseURL: ghServer.URL,
 		SpriteExec:       fakeExec,
 		CredentialDetector: CredentialDetector{
-			LookupEnv:   func(string) (string, bool) { return "", false },
-			UserHomeDir: func() (string, error) { return "/home/dev", nil },
-			ReadFile:    func(string) ([]byte, error) { return []byte("access_token: fm2_e2e_flyctl_token\n"), nil },
+			LookupEnv: func(k string) (string, bool) {
+				if k == "FLY_API_TOKEN" {
+					return "fm2_e2e_flyctl_token", true
+				}
+				return "", false
+			},
 		},
 	})
 	if err != nil {
@@ -258,7 +261,7 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 		return resp
 	}
 
-	// 1. Auth discovery from ~/.fly/config.yml.
+	// 1. Auth discovery from FLY_API_TOKEN.
 	authResp, err := http.Get(baseURL + "/api/auth/status")
 	if err != nil {
 		t.Fatalf("GET /api/auth/status: %v", err)
@@ -266,7 +269,7 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 	var authStatus AuthStatusResponse
 	_ = json.NewDecoder(authResp.Body).Decode(&authStatus)
 	authResp.Body.Close()
-	if !authStatus.Authenticated || authStatus.Source != TokenSourceFlyConfig {
+	if !authStatus.Authenticated || authStatus.Source != TokenSourceEnv {
 		t.Fatalf("unexpected auth status: %+v", authStatus)
 	}
 

@@ -11,15 +11,17 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 
 	"github.com/dkh/mylca/internal/installer"
 )
 
 type cliDeps struct {
-	stdout  io.Writer
-	logger  *log.Logger
-	openURL func(string) error
+	stdout    io.Writer
+	logger    *log.Logger
+	openURL   func(string) error
+	lookupEnv func(string) (string, bool)
 }
 
 func main() {
@@ -27,9 +29,10 @@ func main() {
 	defer stop()
 
 	deps := cliDeps{
-		stdout:  os.Stdout,
-		logger:  log.Default(),
-		openURL: openBrowser,
+		stdout:    os.Stdout,
+		logger:    log.Default(),
+		openURL:   openBrowser,
+		lookupEnv: os.LookupEnv,
 	}
 	if err := run(ctx, os.Args[1:], deps); err != nil {
 		log.Fatal(err)
@@ -49,6 +52,15 @@ func run(ctx context.Context, args []string, deps cliDeps) error {
 	}
 	if deps.logger == nil {
 		deps.logger = log.Default()
+	}
+	if deps.lookupEnv == nil {
+		deps.lookupEnv = os.LookupEnv
+	}
+
+	if raw, ok := deps.lookupEnv("FLY_API_TOKEN"); !ok || strings.TrimSpace(raw) == "" {
+		fmt.Fprintln(deps.stdout, "FLY_API_TOKEN is not set. To create a short-lived organization token and pass it to the installer (replace ORG with your organization slug):")
+		fmt.Fprintln(deps.stdout, `  export FLY_API_TOKEN="$(fly tokens create org --org ORG --expiry 1h)"`)
+		fmt.Fprintln(deps.stdout, "  mylca-installer")
 	}
 
 	srv, err := installer.NewServer(installer.Options{

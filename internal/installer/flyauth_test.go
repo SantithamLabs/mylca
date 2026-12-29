@@ -7,13 +7,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 )
 
-func TestCredentialDetectorPrecedenceAndMalformedConfig(t *testing.T) {
-	t.Run("FLY_API_TOKEN takes precedence over flyctl config", func(t *testing.T) {
+func TestCredentialDetectorEnvOnly(t *testing.T) {
+	t.Run("reads and trims FLY_API_TOKEN", func(t *testing.T) {
 		d := CredentialDetector{
 			LookupEnv: func(k string) (string, bool) {
 				if k == "FLY_API_TOKEN" {
@@ -21,8 +20,6 @@ func TestCredentialDetectorPrecedenceAndMalformedConfig(t *testing.T) {
 				}
 				return "", false
 			},
-			UserHomeDir: func() (string, error) { return "/home/dev", nil },
-			ReadFile:    func(string) ([]byte, error) { return []byte("access_token: fm2_cfg_token\n"), nil },
 		}
 		got := d.Detect()
 		if got.Token != "fm2_env_token" || got.Source != TokenSourceEnv {
@@ -30,40 +27,9 @@ func TestCredentialDetectorPrecedenceAndMalformedConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("reads ~/.fly/config.yml when env unset", func(t *testing.T) {
+	t.Run("returns TokenSourceNone when FLY_API_TOKEN is unset", func(t *testing.T) {
 		d := CredentialDetector{
-			LookupEnv:   func(string) (string, bool) { return "", false },
-			UserHomeDir: func() (string, error) { return "/home/dev", nil },
-			ReadFile: func(path string) ([]byte, error) {
-				if !strings.HasSuffix(path, ".fly/config.yml") {
-					t.Fatalf("unexpected path %q", path)
-				}
-				return []byte("access_token: fm2_cfg_token\n"), nil
-			},
-		}
-		got := d.Detect()
-		if got.Token != "fm2_cfg_token" || got.Source != TokenSourceFlyConfig {
-			t.Fatalf("got %+v, want flyctl config token", got)
-		}
-	})
-
-	t.Run("malformed config requests manual authentication", func(t *testing.T) {
-		d := CredentialDetector{
-			LookupEnv:   func(string) (string, bool) { return "", false },
-			UserHomeDir: func() (string, error) { return "/home/dev", nil },
-			ReadFile:    func(string) ([]byte, error) { return []byte("access_token: ["), nil },
-		}
-		got := d.Detect()
-		if got.Token != "" || got.Source != TokenSourceNone || !strings.Contains(got.Detail, "malformed") {
-			t.Fatalf("unexpected malformed config result: %+v", got)
-		}
-	})
-
-	t.Run("returns TokenSourceNone when config missing", func(t *testing.T) {
-		d := CredentialDetector{
-			LookupEnv:   func(string) (string, bool) { return "", false },
-			UserHomeDir: func() (string, error) { return "/home/dev", nil },
-			ReadFile:    func(string) ([]byte, error) { return nil, os.ErrNotExist },
+			LookupEnv: func(string) (string, bool) { return "", false },
 		}
 		got := d.Detect()
 		if got.Token != "" || got.Source != TokenSourceNone {

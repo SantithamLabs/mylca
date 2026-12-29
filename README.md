@@ -202,7 +202,7 @@ Use the [onboarding checklist](docs/github-onboarding.md#before-granting-access-
 
 ### Local Fly authentication
 
-The installer checks `FLY_API_TOKEN` first, then the saved login in `~/.fly/config.yml`. It never creates a token during discovery. To use a short-lived organization token instead, run this before launching the installer, replacing `ORG` with your organization slug:
+The installer checks `FLY_API_TOKEN` on startup and never reads `~/.fly/config.yml` or creates a token during discovery. To create a short-lived organization token, run this before launching the installer, replacing `ORG` with your organization slug:
 
 ```sh
 export FLY_API_TOKEN="$(fly tokens create org --org ORG --expiry 1h)"
