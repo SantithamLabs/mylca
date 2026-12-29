@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dkh/mylca/internal/billing"
 	spritesdk "github.com/superfly/sprites-go/v2"
 )
 
@@ -70,6 +71,8 @@ func OrchestratorEnv(cfg ValidatedConfig, apiConnID, checkpointID, scopedSprites
 		"GITHUB_API_CONNECTOR_ID":       apiConnID,
 		"GITHUB_WEBHOOK_SECRET":         r.GitHubWebhookSecret,
 		"FLY_ORG":                       cfg.Raw.FlyOrg,
+		"FLY_BILLING_URL":               r.FlyBillingURL,
+		"FLY_BILLING_TOKEN":             r.FlyBillingToken,
 		"ORCHESTRATOR_SPRITE_NAME":      cfg.Raw.OrchestratorSpriteName,
 		"WORKER_TEMPLATE_NAME":          cfg.Raw.WorkerTemplateName,
 		"WORKER_TEMPLATE_CHECKPOINT_ID": checkpointID,
@@ -86,6 +89,30 @@ func OrchestratorEnv(cfg ValidatedConfig, apiConnID, checkpointID, scopedSprites
 		"MAX_CI_FIX_ATTEMPTS":           strconv.FormatInt(r.MaxCIFixAttempts, 10),
 		"INACTIVE_WORKER_TTL":           r.InactiveWorkerTTL.String(),
 	}
+}
+
+func probeBilling(ctx context.Context, rs *RunState) error {
+	cfg := rs.Config.Router
+	if cfg.FlyBillingURL == "" {
+		rs.Warnf("FLY_BILLING_URL is unset; budget admission will block new turns")
+		return nil
+	}
+	source, err := billing.NewHTTPSource(cfg.FlyBillingURL, cfg.FlyBillingToken, nil)
+	if err != nil {
+		return err
+	}
+	decision := billing.New(billing.Options{
+		Organization: cfg.FlyOrg, ThresholdCents: cfg.FlyMonthlyBudgetCents, Source: source,
+	}).Check(ctx)
+	switch decision.Reason {
+	case billing.ReasonOK:
+		rs.Logf("verified current Fly organization gross usage")
+	case billing.ReasonBudgetReached:
+		rs.Warnf("Fly organization gross usage has reached the budget; new turns will wait")
+	default:
+		return fmt.Errorf("verify Fly billing access for %s: %s (expected current period.usage_cents before credits)", cfg.FlyOrg, decision.Reason)
+	}
+	return nil
 }
 
 func provisionOrchestratorStep(execFn SpriteExecFunc) StepSpec {
@@ -109,6 +136,10 @@ func provisionOrchestratorStep(execFn SpriteExecFunc) StepSpec {
 
 			if artifacts.CheckpointID == "" {
 				return errors.New("worker template checkpoint ID is missing from run state")
+			}
+
+			if err := probeBilling(ctx, rs); err != nil {
+				return err
 			}
 
 			autoIdleWarm := spritesdk.AutoIdleModeWarm

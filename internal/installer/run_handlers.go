@@ -30,6 +30,10 @@ func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if validated.Raw.FlyBillingToken != "" && validated.Raw.FlyBillingToken == cred.Token {
+		writeJSONError(w, http.StatusUnprocessableEntity, "use a separate read-only billing token, not the Fly admin token")
+		return
+	}
 	snap, err := s.engine.Start(validated, client, cred.Token)
 	if err != nil {
 		if errors.Is(err, ErrRunActive) {

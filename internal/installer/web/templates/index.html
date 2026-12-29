@@ -206,6 +206,16 @@
                     <span class="field-error" data-error-for="max_concurrent_workers"></span>
                   </label>
                   <label class="field">
+                    <span>FLY_BILLING_URL (organization usage)</span>
+                    <input type="url" name="fly_billing_url" placeholder="HTTPS usage endpoint">
+                    <span class="field-error" data-error-for="fly_billing_url"></span>
+                  </label>
+                  <label class="field">
+                    <span>FLY_BILLING_TOKEN (read-only access)</span>
+                    <input type="password" name="fly_billing_token" autocomplete="off">
+                    <span class="field-error" data-error-for="fly_billing_token"></span>
+                  </label>
+                  <label class="field">
                     <span>FLY_MONTHLY_BUDGET_CENTS</span>
                     <input type="text" name="fly_monthly_budget_cents" value="1800">
                     <span class="field-error" data-error-for="fly_monthly_budget_cents"></span>

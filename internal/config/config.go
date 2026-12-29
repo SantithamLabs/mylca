@@ -193,13 +193,16 @@ func load(lookupEnv func(string) (string, bool)) (Config, error) {
 	cfg.FlyOrg = strings.TrimSpace(flyOrg)
 	if rawBillingURL, ok := lookupEnv("FLY_BILLING_URL"); ok && strings.TrimSpace(rawBillingURL) != "" {
 		u, err := url.Parse(strings.TrimSpace(rawBillingURL))
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Fragment != "" {
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 			return Config{}, errors.New("FLY_BILLING_URL must be an http or https URL without credentials")
 		}
 		cfg.FlyBillingURL = strings.TrimSpace(rawBillingURL)
 	}
 	billingToken, _ := lookupEnv("FLY_BILLING_TOKEN")
 	cfg.FlyBillingToken = strings.TrimSpace(billingToken)
+	if strings.ContainsAny(cfg.FlyBillingToken, "\r\n") {
+		return Config{}, errors.New("FLY_BILLING_TOKEN must be a single line")
+	}
 	spritesToken, _ := lookupEnv("SPRITES_API_TOKEN")
 	cfg.SpritesAPIToken = strings.TrimSpace(spritesToken)
 	orchSprite, _ := lookupEnv("ORCHESTRATOR_SPRITE_NAME")

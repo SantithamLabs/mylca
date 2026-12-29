@@ -33,6 +33,8 @@ type ModelEntry struct {
 type InstallConfig struct {
 	// Fly.io target
 	FlyOrg                  string `json:"fly_org"`
+	FlyBillingURL           string `json:"fly_billing_url,omitempty"`
+	FlyBillingToken         string `json:"fly_billing_token,omitempty"`
 	OrchestratorSpriteName  string `json:"orchestrator_sprite_name"`
 	WorkerTemplateName      string `json:"worker_template_name"`
 	GlueRouterBinaryPath    string `json:"glue_router_binary_path,omitempty"`
@@ -166,6 +168,9 @@ func (v ValidatedConfig) Secrets() []string {
 	if s := strings.TrimSpace(v.Raw.GitHubWebhookSecret); s != "" {
 		out = append(out, s)
 	}
+	if v.Raw.FlyBillingToken != "" {
+		out = append(out, v.Raw.FlyBillingToken)
+	}
 	if s := strings.TrimSpace(v.Raw.GitHubPAT); s != "" {
 		out = append(out, s)
 	}
@@ -193,6 +198,9 @@ func ValidateInstallConfig(in InstallConfig) (ValidatedConfig, map[string]string
 		}
 	}
 
+	if cfg.FlyBillingToken != "" && cfg.FlyBillingURL == "" {
+		errs["fly_billing_url"] = "required when a billing token is supplied"
+	}
 	if cfg.FlyOrg == "" {
 		errs["fly_org"] = "Fly.io organization slug is required"
 	}
@@ -221,6 +229,8 @@ func ValidateInstallConfig(in InstallConfig) (ValidatedConfig, map[string]string
 		"GITHUB_API_CONNECTOR_ID":  cfg.GitHubAPIConnectorID,
 		"DEFAULT_MODEL":            cfg.DefaultModel,
 		"FLY_ORG":                  cfg.FlyOrg,
+		"FLY_BILLING_URL":          cfg.FlyBillingURL,
+		"FLY_BILLING_TOKEN":        cfg.FlyBillingToken,
 		"ORCHESTRATOR_SPRITE_NAME": cfg.OrchestratorSpriteName,
 		"WORKER_TEMPLATE_NAME":     cfg.WorkerTemplateName,
 		"IDLE_TIMEOUT_MS":          cfg.IdleTimeoutMS,
@@ -261,6 +271,8 @@ func applyInstallDefaults(in InstallConfig) InstallConfig {
 	def := DefaultInstallConfig()
 	cfg := in
 	cfg.FlyOrg = strings.TrimSpace(cfg.FlyOrg)
+	cfg.FlyBillingURL = strings.TrimSpace(cfg.FlyBillingURL)
+	cfg.FlyBillingToken = strings.TrimSpace(cfg.FlyBillingToken)
 	cfg.OrchestratorSpriteName = strings.TrimSpace(cfg.OrchestratorSpriteName)
 	if cfg.OrchestratorSpriteName == "" {
 		cfg.OrchestratorSpriteName = def.OrchestratorSpriteName
@@ -322,6 +334,8 @@ func classifyRouterConfigErrors(env map[string]string, errs map[string]string) {
 		envKey    string
 		jsonField string
 	}{
+		{"FLY_BILLING_URL", "fly_billing_url"},
+		{"FLY_BILLING_TOKEN", "fly_billing_token"},
 		{"GITHUB_WEBHOOK_SECRET", "github_webhook_secret"},
 		{"GITHUB_ORG_ID", "github_org_id"},
 		{"GITHUB_BOT_LOGIN", "github_bot_login"},

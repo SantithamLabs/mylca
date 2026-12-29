@@ -178,4 +178,6 @@ devenv shell -- go run ./cmd/mylca-installer
 
 Run from the repository root. Leave the binary fields blank to build both Go commands for each Sprite's Linux architecture, or supply readable local Linux binaries. The template installs the pinned tools, warms a baseline `devenv` shell and starts the loopback Agent Server through the sidecar before checkpointing.
 
+Set `FLY_BILLING_URL` to the selected organization's usage endpoint and, if needed, provide a separate read-only `FLY_BILLING_TOKEN`. Use HTTPS for remote endpoints. The installer checks the current period's gross `usage_cents` before credits. Without a billing endpoint, new turns stay queued.
+
 The installer binds strictly to `127.0.0.1` (default port `8090`), prints the local URL and opens your browser automatically. Pass `--port 0` to pick an available port or `--no-open` to suppress launching the browser. It detects `FLY_API_TOKEN`, `~/.fly/config.yml` or `flyctl auth token`, validates configuration against `internal/config`, runs a read-only preflight check, streams redacted provisioning progress over Server-Sent Events and smoke-tests the deployment with a disposable Worker before printing the GitHub organization webhook handoff summary.
