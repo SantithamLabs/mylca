@@ -76,7 +76,7 @@ func TestReserveWorkerNamingReuseAndDestroyedPredecessor(t *testing.T) {
 	}
 
 	// 5. Clear old sprite_name -> dormant reactivation allocates g2 and still uses issue number 7 (not PR 99)!
-	cleared, err := s.ClearSpriteName(ctx, issueTask.ID, "wk-42-7-g1", now.Add(6*time.Second))
+	cleared, err := s.ClearSpriteName(ctx, issueTask.ID, "wk-42-7-g1", 1, now.Add(6*time.Second))
 	if err != nil || !cleared {
 		t.Fatalf("ClearSpriteName = %v, %v", cleared, err)
 	}
@@ -86,6 +86,15 @@ func TestReserveWorkerNamingReuseAndDestroyedPredecessor(t *testing.T) {
 	}
 	if r2.SpriteName != "wk-42-7-g2" || r2.Generation != 2 || !r2.NeedsFork {
 		t.Fatalf("dormant replacement = %+v, want wk-42-7-g2 gen=2 NeedsFork=true", r2)
+	}
+
+	if _, err := s.RecordDelivery(ctx, github.Event{DeliveryID: "close-99", EventType: "pull_request", Action: "closed", RepoID: 42, PRNumber: 99}, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{r1.SpriteName, r2.SpriteName} {
+		if cleared, err := s.ClearSpriteName(ctx, issueTask.ID, name, r1.Generation, now); err != nil || cleared {
+			t.Fatalf("stale deletion cleared generation 2 using %q: %v, %v", name, cleared, err)
+		}
 	}
 
 	// 6. Destroy predecessor (generation 2) and create a brand-new task for repo 42 issue 7 -> must allocate g3!

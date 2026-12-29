@@ -88,6 +88,7 @@ func buildScheduler(state *store.Store, cfg config.Config, logger *log.Logger) *
 		}
 	}
 	var prov scheduler.WorkerProvisioner
+	var destroyWorker func(context.Context, string) error
 	if cfg.SpritesAPIToken != "" && cfg.WorkerTemplateCheckpointID != "" {
 		if p, err := sprites.NewProvisioner(sprites.Options{
 			APIToken:         cfg.SpritesAPIToken,
@@ -98,6 +99,7 @@ func buildScheduler(state *store.Store, cfg config.Config, logger *log.Logger) *
 			Sidecar:          sc,
 		}); err == nil {
 			prov = p
+			destroyWorker = p.DestroyWorker
 		} else if logger != nil {
 			logger.Printf("sprites provisioner disabled: %v", err)
 		}
@@ -107,10 +109,11 @@ func buildScheduler(state *store.Store, cfg config.Config, logger *log.Logger) *
 		RenewEvery: cfg.LeaseRenewEvery,
 	})
 	return scheduler.NewWithOptions(state, cfg, scheduler.Options{
-		Gateway:     connectors.Gateway{},
-		Billing:     bill,
-		Provisioner: prov,
-		Sidecar:     sc,
-		Leases:      leases,
+		Gateway:       connectors.Gateway{},
+		Billing:       bill,
+		Provisioner:   prov,
+		DestroyWorker: destroyWorker,
+		Sidecar:       sc,
+		Leases:        leases,
 	})
 }

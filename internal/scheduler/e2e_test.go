@@ -784,7 +784,7 @@ func TestE2EClosureRacingDispatchAndPendingDeletionCapacity(t *testing.T) {
 	}
 
 	// Confirm terminal deletion of wk-12-1-g1 -> frees 1 slot -> Task 3 is immediately admitted!
-	cleared, err := h.store.ClearSpriteName(ctx, task1.ID, "wk-12-1-g1", h.Now())
+	cleared, err := h.store.ClearSpriteName(ctx, task1.ID, "wk-12-1-g1", 1, h.Now())
 	if err != nil || !cleared {
 		t.Fatalf("ClearSpriteName = %v, %v", cleared, err)
 	}

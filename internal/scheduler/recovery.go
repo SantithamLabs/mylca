@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/dkh/mylca/internal/sidecar"
 	"github.com/dkh/mylca/internal/store"
@@ -47,6 +48,33 @@ func (s *Scheduler) recoverLocked(ctx context.Context) error {
 			break
 		}
 		if err := s.recoverTurnLocked(ctx, ct); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	if err := s.deletePendingWorkersLocked(ctx); err != nil {
+		failures = append(failures, err)
+	}
+	return errors.Join(failures...)
+}
+
+func (s *Scheduler) deletePendingWorkersLocked(ctx context.Context) error {
+	if s.destroyWorker == nil {
+		return nil
+	}
+	pending, err := s.state.PendingWorkerDeletions(ctx)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, d := range pending {
+		if ctx.Err() != nil {
+			return errors.Join(append(failures, ctx.Err())...)
+		}
+		if err := s.destroyWorker(ctx, d.SpriteName); err != nil {
+			failures = append(failures, fmt.Errorf("destroy worker %q: %w", d.SpriteName, err))
+			continue
+		}
+		if _, err := s.state.ClearSpriteName(ctx, d.TaskID, d.SpriteName, d.Generation, s.now()); err != nil {
 			failures = append(failures, err)
 		}
 	}

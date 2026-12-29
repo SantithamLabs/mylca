@@ -157,10 +157,33 @@ func (s *Store) ActivateWorker(ctx context.Context, taskID, spriteName string, g
 	})
 }
 
-// ClearSpriteName clears sprite_name conditionally on a DORMANT or DESTROYED
-// task after confirmed Sprite deletion so a delayed cleanup cannot affect a
-// replacement generation.
-func (s *Store) ClearSpriteName(ctx context.Context, taskID, spriteName string, now time.Time) (bool, error) {
+// WorkerDeletion is a snapshot of the exact generation pending deletion.
+type WorkerDeletion struct {
+	TaskID     string
+	SpriteName string
+	Generation int
+}
+
+func (s *Store) PendingWorkerDeletions(ctx context.Context) ([]WorkerDeletion, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, sprite_name, generation FROM tasks
+		WHERE state IN ('DORMANT', 'DESTROYED') AND sprite_name IS NOT NULL ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pending []WorkerDeletion
+	for rows.Next() {
+		var d WorkerDeletion
+		if err := rows.Scan(&d.TaskID, &d.SpriteName, &d.Generation); err != nil {
+			return nil, err
+		}
+		pending = append(pending, d)
+	}
+	return pending, rows.Err()
+}
+
+// ClearSpriteName clears only the generation whose deletion was confirmed.
+func (s *Store) ClearSpriteName(ctx context.Context, taskID, spriteName string, generation int, now time.Time) (bool, error) {
 	if taskID == "" || spriteName == "" {
 		return false, nil
 	}
@@ -168,8 +191,8 @@ func (s *Store) ClearSpriteName(ctx context.Context, taskID, spriteName string, 
 	err := s.WithWriteTx(ctx, func(tx *Tx) error {
 		r, err := tx.sql.ExecContext(ctx, `UPDATE tasks
 			SET sprite_name = NULL, updated_at = ?
-			WHERE id = ? AND state IN ('DORMANT', 'DESTROYED') AND sprite_name = ?`,
-			timestamp(now), taskID, spriteName)
+			WHERE id = ? AND state IN ('DORMANT', 'DESTROYED') AND sprite_name = ? AND generation = ?`,
+			timestamp(now), taskID, spriteName, generation)
 		if err != nil {
 			return fmt.Errorf("clear sprite name: %w", err)
 		}

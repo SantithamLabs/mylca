@@ -23,6 +23,7 @@ type Options struct {
 	Gateway        connectors.Gateway
 	Billing        billing.Evaluator
 	Provisioner    WorkerProvisioner
+	DestroyWorker  func(context.Context, string) error
 	Sidecar        *sidecar.Client
 	Leases         *lease.Manager
 	Now            func() time.Time
@@ -31,14 +32,15 @@ type Options struct {
 }
 
 type Scheduler struct {
-	state       *store.Store
-	cfg         config.Config
-	gateway     connectors.Gateway
-	billing     billing.Evaluator
-	provisioner WorkerProvisioner
-	sidecar     *sidecar.Client
-	leases      *lease.Manager
-	now         func() time.Time
+	state         *store.Store
+	cfg           config.Config
+	gateway       connectors.Gateway
+	billing       billing.Evaluator
+	provisioner   WorkerProvisioner
+	destroyWorker func(context.Context, string) error
+	sidecar       *sidecar.Client
+	leases        *lease.Manager
+	now           func() time.Time
 
 	onAdmitted        func(ctx context.Context, claimed store.ClaimedTurn) error
 	onCompletedResult func(ctx context.Context, turnID, spriteName string, res sidecar.TurnResult) error
@@ -99,6 +101,7 @@ func newScheduler(state *store.Store, cfg config.Config, opts Options, admitEnab
 		gateway:        opts.Gateway,
 		billing:        opts.Billing,
 		provisioner:    opts.Provisioner,
+		destroyWorker:  opts.DestroyWorker,
 		sidecar:        opts.Sidecar,
 		leases:         opts.Leases,
 		now:            now,
