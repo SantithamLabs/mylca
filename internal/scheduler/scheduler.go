@@ -87,6 +87,9 @@ func newScheduler(state *store.Store, cfg config.Config, opts Options, admitEnab
 	if cfg.TurnTimeout == 0 {
 		cfg.TurnTimeout = 20 * time.Minute
 	}
+	if cfg.InactiveWorkerTTL <= 0 {
+		cfg.InactiveWorkerTTL = config.DefaultInactiveWorkerTTL
+	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now
@@ -245,7 +248,7 @@ func (s *Scheduler) drain(ctx context.Context, round int, sweep bool) (time.Time
 				failures = append(failures, err)
 			}
 		}
-		if err := s.recoverLocked(ctx); err != nil {
+		if err := s.recoverLocked(ctx, sweep); err != nil {
 			failures = append(failures, err)
 		}
 		admitNext, err := s.admitLocked(ctx, sweep)

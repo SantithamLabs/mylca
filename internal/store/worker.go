@@ -157,6 +157,21 @@ func (s *Store) ActivateWorker(ctx context.Context, taskID, spriteName string, g
 	})
 }
 
+// MarkInactiveWorkersDormant checks inactivity and the absence of work at the
+// same write that retires the Worker. Its identity remains until deletion.
+func (s *Store) MarkInactiveWorkersDormant(ctx context.Context, cutoff, now time.Time) error {
+	return s.WithWriteTx(ctx, func(tx *Tx) error {
+		_, err := tx.sql.ExecContext(ctx, `UPDATE tasks SET state = 'DORMANT', updated_at = ?
+			WHERE state = 'ACTIVE' AND last_active_at < ?
+			AND NOT EXISTS (SELECT 1 FROM turns WHERE task_id = tasks.id
+				AND status IN ('QUEUED', 'RUNNING'))`, timestamp(now), timestamp(cutoff))
+		if err != nil {
+			return fmt.Errorf("mark inactive Workers dormant: %w", err)
+		}
+		return nil
+	})
+}
+
 // WorkerDeletion is a snapshot of the exact generation pending deletion.
 type WorkerDeletion struct {
 	TaskID     string

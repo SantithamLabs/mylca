@@ -27,10 +27,10 @@ func (s *Scheduler) Recover(ctx context.Context) error {
 			defer func() { _ = handle.Release(context.Background()) }()
 		}
 	}
-	return s.recoverLocked(ctx)
+	return s.recoverLocked(ctx, false)
 }
 
-func (s *Scheduler) recoverLocked(ctx context.Context) error {
+func (s *Scheduler) recoverLocked(ctx context.Context, sweep bool) error {
 	var failures []error
 
 	// Always drain pending DELETE acknowledgements first (independent of billing/GitHub).
@@ -48,6 +48,12 @@ func (s *Scheduler) recoverLocked(ctx context.Context) error {
 			break
 		}
 		if err := s.recoverTurnLocked(ctx, ct); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	if sweep {
+		now := s.now()
+		if err := s.state.MarkInactiveWorkersDormant(ctx, now.Add(-s.cfg.InactiveWorkerTTL), now); err != nil {
 			failures = append(failures, err)
 		}
 	}

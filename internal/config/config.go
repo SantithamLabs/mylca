@@ -14,6 +14,7 @@ import (
 
 const (
 	DefaultReviewCoalesceWindow = 5 * time.Second
+	DefaultInactiveWorkerTTL    = 30 * 24 * time.Hour
 	DefaultLeaseTTL             = 10 * time.Minute
 	DefaultLeaseRenewEvery      = 3 * time.Minute
 	DefaultWorkspaceDir         = "/workspace"
@@ -184,7 +185,7 @@ func load(lookupEnv func(string) (string, bool)) (Config, error) {
 		TurnTimeout:           20 * time.Minute,
 		ReviewCoalesceWindow:  DefaultReviewCoalesceWindow,
 		MaxCIFixAttempts:      3,
-		InactiveWorkerTTL:     30 * 24 * time.Hour,
+		InactiveWorkerTTL:     DefaultInactiveWorkerTTL,
 	}
 	// Discovery and billing failures must not prevent webhook intake or cleanup.
 	connectorID, _ := lookupEnv("GITHUB_API_CONNECTOR_ID")
