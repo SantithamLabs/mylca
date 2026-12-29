@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/dkh/mylca/internal/config"
@@ -214,7 +215,7 @@ func ValidateInstallConfig(in InstallConfig) (ValidatedConfig, map[string]string
 		errs["worker_template_name"] = "worker template name must differ from orchestrator sprite name"
 	}
 
-	if cfg.GitHubOrgLogin == "" || len(cfg.GitHubOrgLogin) > 39 || !ghLoginPattern.MatchString(cfg.GitHubOrgLogin) {
+	if !validGitHubOrgLogin(cfg.GitHubOrgLogin) {
 		errs["github_org_login"] = "must be a valid GitHub organization login"
 	}
 	if strings.TrimSpace(cfg.GitHubPAT) == "" {
@@ -455,6 +456,39 @@ func validateModels(cfg InstallConfig, errs map[string]string) (config.Catalog, 
 
 func (s *Server) handleConfigDefaults(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, DefaultInstallConfig())
+}
+
+func validGitHubOrgLogin(login string) bool {
+	return len(login) <= 39 && ghLoginPattern.MatchString(login)
+}
+
+func (s *Server) handleLookupGitHubOrg(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Login string `json:"github_org_login"`
+		PAT   string `json:"github_pat"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&in); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	login := strings.TrimSpace(in.Login)
+	if !validGitHubOrgLogin(login) {
+		writeJSONError(w, http.StatusBadRequest, "Enter a valid GitHub organization login, not a URL or display name.")
+		return
+	}
+	gh := newAuditClient(r.Context(), s.githubHTTP, s.githubBase, strings.TrimSpace(in.PAT))
+	org, status := gh.organization(login)
+	switch status {
+	case http.StatusOK:
+		writeJSON(w, http.StatusOK, map[string]string{
+			"github_org_id":    strconv.FormatInt(org.ID, 10),
+			"github_org_login": org.Login,
+		})
+	case http.StatusNotFound:
+		writeJSONError(w, http.StatusNotFound, "GitHub could not find that organization. Check the login and, if needed, enter the bot PAT and authorize it for SSO.")
+	default:
+		writeJSONError(w, http.StatusBadGateway, "Could not look up the organization. Check GitHub availability, rate limits and bot PAT access, or enter the ID manually.")
+	}
 }
 
 func (s *Server) handleGenerateWebhookSecret(w http.ResponseWriter, _ *http.Request) {

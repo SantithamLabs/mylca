@@ -276,6 +276,7 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("POST /api/auth/token", s.handleAuthToken)
 	mux.HandleFunc("POST /api/auth/check-org", s.handleAuthCheckOrg)
 	mux.HandleFunc("GET /api/config/defaults", s.handleConfigDefaults)
+	mux.HandleFunc("POST /api/config/github-org", s.handleLookupGitHubOrg)
 	mux.HandleFunc("POST /api/config/webhook-secret", s.handleGenerateWebhookSecret)
 	mux.HandleFunc("POST /api/config/validate", s.handleConfigValidate)
 	mux.HandleFunc("POST /api/preflight", s.handlePreflight)

@@ -43,7 +43,9 @@ func (c *auditClient) read(path string, out any) (int, http.Header) {
 	if err != nil {
 		return 0, nil
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -70,6 +72,20 @@ func (c *auditClient) get(path string, out any) (int, bool) {
 	status, headers := c.read(path, out)
 	link := strings.Join(headers.Values("Link"), ",")
 	return status, strings.Contains(link, `rel="next"`)
+}
+
+type githubOrganization struct {
+	ID    int64
+	Login string
+}
+
+func (c *auditClient) organization(login string) (githubOrganization, int) {
+	var org githubOrganization
+	status, _ := c.get("/orgs/"+login, &org)
+	if status == http.StatusOK && (org.ID <= 0 || !validGitHubOrgLogin(org.Login)) {
+		status = 0
+	}
+	return org, status
 }
 
 func auditPages[T any](client *auditClient, path string) ([]T, bool) {

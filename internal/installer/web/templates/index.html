@@ -131,15 +131,18 @@
               <fieldset class="form-group">
                 <legend>GitHub Identity &amp; Credentials</legend>
                 <div class="field-grid">
+                  <div class="field">
+                    <label for="cfg-gh-org-login">GitHub Organization Login ({ORG})</label>
+                    <div class="inline-row">
+                      <input type="text" name="github_org_login" id="cfg-gh-org-login" placeholder="acme" required>
+                      <button type="button" class="btn btn-secondary" id="btn-lookup-org">Look up ID</button>
+                    </div>
+                    <span class="field-error" data-error-for="github_org_login" aria-live="polite"></span>
+                  </div>
                   <label class="field">
                     <span>GitHub Organization Numeric ID (GITHUB_ORG_ID)</span>
                     <input type="text" name="github_org_id" id="cfg-gh-org-id" placeholder="12345678" required>
                     <span class="field-error" data-error-for="github_org_id"></span>
-                  </label>
-                  <label class="field">
-                    <span>GitHub Organization Login ({ORG})</span>
-                    <input type="text" name="github_org_login" id="cfg-gh-org-login" placeholder="acme" required>
-                    <span class="field-error" data-error-for="github_org_login"></span>
                   </label>
                   <label class="field">
                     <span>Bot Username without @ (GITHUB_BOT_LOGIN)</span>

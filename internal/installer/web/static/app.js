@@ -251,6 +251,40 @@
     });
   }
 
+  const btnLookupOrg = document.getElementById("btn-lookup-org");
+  if (btnLookupOrg) {
+    const login = document.getElementById("cfg-gh-org-login");
+    const id = document.getElementById("cfg-gh-org-id");
+    const pat = document.getElementById("cfg-gh-pat");
+    const loginError = document.querySelector('[data-error-for="github_org_login"]');
+    const idError = document.querySelector('[data-error-for="github_org_id"]');
+    btnLookupOrg.addEventListener("click", async () => {
+      const requestedLogin = login.value.trim();
+      if (!requestedLogin) {
+        loginError.textContent = "Enter the GitHub organization login first.";
+        login.focus();
+        return;
+      }
+      const previousID = id.value;
+      loginError.textContent = "";
+      btnLookupOrg.disabled = true;
+      try {
+        const org = await fetchJSON("/api/config/github-org", {
+          method: "POST",
+          body: JSON.stringify({ github_org_login: requestedLogin, github_pat: pat.value }),
+        });
+        if (login.value.trim() !== requestedLogin || id.value !== previousID) return;
+        login.value = org.github_org_login;
+        id.value = org.github_org_id;
+        idError.textContent = "";
+      } catch (err) {
+        if (login.value.trim() === requestedLogin) loginError.textContent = err.message;
+      } finally {
+        btnLookupOrg.disabled = false;
+      }
+    });
+  }
+
   function collectConfig() {
     const form = document.getElementById("install-config-form");
     const fd = new FormData(form);

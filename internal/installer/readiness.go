@@ -76,12 +76,8 @@ func (s *Server) githubReadiness(ctx context.Context, cfg ValidatedConfig, opera
 		return readinessReport{Checks: a.checks, Blocked: true}
 	}
 	a.add("Bot identity and classic PAT", passed, "The bot login matches and the only scopes are repo and workflow.")
-	var org struct {
-		ID    int64
-		Login string
-	}
-	status, _ := a.bot.get("/orgs/"+a.org, &org)
-	if status != http.StatusOK || org.ID == 0 || org.Login == "" {
+	org, status := a.bot.organization(a.org)
+	if status != http.StatusOK {
 		a.add("Organization identity", unverifiable, "Cannot install until the bot can read the organization. Check the login, SSO authorization and GitHub availability.")
 		return readinessReport{Checks: a.checks, Blocked: true}
 	}
