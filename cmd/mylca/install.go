@@ -1,4 +1,5 @@
-// Command mylca-installer runs the local Fly.io provisioning web application.
+// install.go runs the local Fly.io provisioning web application behind the
+// `mylca install` subcommand.
 package main
 
 import (
@@ -9,10 +10,8 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"os/signal"
 	"runtime"
 	"strings"
-	"syscall"
 
 	"github.com/dkh/mylca/internal/installer"
 )
@@ -24,23 +23,8 @@ type cliDeps struct {
 	lookupEnv func(string) (string, bool)
 }
 
-func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	deps := cliDeps{
-		stdout:    os.Stdout,
-		logger:    log.Default(),
-		openURL:   openBrowser,
-		lookupEnv: os.LookupEnv,
-	}
-	if err := run(ctx, os.Args[1:], deps); err != nil {
-		log.Fatal(err)
-	}
-}
-
-func run(ctx context.Context, args []string, deps cliDeps) error {
-	fs := flag.NewFlagSet("mylca-installer", flag.ContinueOnError)
+func runInstall(ctx context.Context, args []string, deps cliDeps) error {
+	fs := flag.NewFlagSet("mylca install", flag.ContinueOnError)
 	port := fs.Int("port", installer.DefaultPort, "loopback TCP port on 127.0.0.1 (0 picks an available port)")
 	noOpen := fs.Bool("no-open", false, "do not automatically open the installer in a browser")
 	if err := fs.Parse(args); err != nil {
@@ -60,7 +44,7 @@ func run(ctx context.Context, args []string, deps cliDeps) error {
 	if raw, ok := deps.lookupEnv("FLY_API_TOKEN"); !ok || strings.TrimSpace(raw) == "" {
 		fmt.Fprintln(deps.stdout, "FLY_API_TOKEN is not set. To create a short-lived organization token and pass it to the installer (replace ORG with your organization slug):")
 		fmt.Fprintln(deps.stdout, `  export FLY_API_TOKEN="$(fly tokens create org --org ORG --expiry 1h)"`)
-		fmt.Fprintln(deps.stdout, "  mylca-installer")
+		fmt.Fprintln(deps.stdout, "  mylca install")
 	}
 
 	srv, err := installer.NewServer(installer.Options{

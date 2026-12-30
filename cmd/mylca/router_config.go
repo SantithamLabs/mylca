@@ -200,7 +200,7 @@ while [ "$i" -lt 15 ]; do
   i=$((i + 1)); sleep 1
 done
 exit 1`
-	args := []string{"/bin/sh", "-c", checkProcess, "mylca-updater", path.Base(original.executable)}
+	args := []string{"/bin/sh", "-c", checkProcess, "mylca", path.Base(original.executable)}
 	for _, key := range slices.Sorted(maps.Keys(keys)) {
 		arg := key
 		if value, ok := env[key]; ok {

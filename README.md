@@ -177,11 +177,10 @@ Set `reasoning_effort` on each model alias in the catalog, or use **Reasoning Ef
 
 ## Run the local Fly.io graphical installer
 
-To provision `mylca` on Fly.io Sprites 2 through a guided local web UI, use the opt-in `operator` profile. Signing in with `flyctl` is optional; you can also paste a token in the UI.
+To provision `mylca` on Fly.io Sprites 2 through a guided local web UI, run the installer from the default development shell. If you need to sign in with `flyctl` to create a token, run `devenv --profile operator shell -- flyctl auth login` first. Skip that step if you already have a token to paste into the UI.
 
 ```sh
-devenv --profile operator shell -- flyctl auth login
-devenv --profile operator shell -- go run ./cmd/mylca-installer
+devenv shell -- go run ./cmd/mylca install
 ```
 
 Run from the repository root. Leave the binary fields blank to build both Go commands for each Sprite's Linux architecture, or supply readable local Linux binaries. The template installs the pinned tools, warms a baseline `devenv` shell and starts the loopback Agent Server through the sidecar before checkpointing.
@@ -221,9 +220,9 @@ Keep the `FlyV1 ` prefix when pasting a token into the UI. The installer binds s
 Set `FLY_API_TOKEN` to a token with management access to the target Sprites. The updater talks directly to the Sprites SDK; it does not read `~/.fly/config.yml` or invoke the Fly CLI. If you need to create a token, you can use `fly tokens create sprites` once:
 
 ```sh
-export FLY_API_TOKEN="$(fly tokens create sprites --org YOUR_FLY_ORG --name mylca-updater)"
-go run ./cmd/mylca-updater orchestrator --org YOUR_FLY_ORG
-go run ./cmd/mylca-updater worker --org YOUR_FLY_ORG
+export FLY_API_TOKEN="$(fly tokens create sprites --org YOUR_FLY_ORG --name mylca)"
+go run ./cmd/mylca update orchestrator --org YOUR_FLY_ORG
+go run ./cmd/mylca update worker --org YOUR_FLY_ORG
 ```
 
 Both commands build for the target Sprite's architecture. Pass `--source` for a different checkout or `--binary` for a prebuilt Linux executable. Use `--orchestrator`, `--router-service`, and `--worker-service` for nondefault names; the Worker template is read from the router, and `--template` can assert the expected name. See each subcommand's `--help` for flags.
@@ -235,10 +234,21 @@ Both commands build for the target Sprite's architecture. Pass `--source` for a 
 To change configuration without rebuilding either binary:
 
 ```sh
-go run ./cmd/mylca-updater worker-config --org YOUR_FLY_ORG --models deploy/models.yaml --prompts deploy/prompts
-go run ./cmd/mylca-updater orchestrator-config --org YOUR_FLY_ORG --turn-timeout 30m --max-concurrent-workers 3
+go run ./cmd/mylca update worker-config --org YOUR_FLY_ORG --models deploy/models.yaml --prompts deploy/prompts
+go run ./cmd/mylca update orchestrator-config --org YOUR_FLY_ORG --turn-timeout 30m --max-concurrent-workers 3
 ```
 
 `worker-config` takes either input or both and activates a new checkpoint for future Workers. Existing Workers keep their prompts and models. Keep the current default alias and aliases used by live tasks in the replacement catalog. To change the default, first add the new alias with `worker-config`, then select it with `orchestrator-config --default-model ALIAS`.
 
 `orchestrator-config` changes only the supplied tuning flags and keeps the sweeper in sync. The updater restores the prior router and sweeper settings if activation fails. If a previous rollout left an old Worker checkpoint in the sweeper file, either configuration rollout brings it back in sync with the router.
+
+## Inspect an existing installation
+
+`mylca status` prints the most recent turns plus totals for a deployment: tasks by state and kind, turns by status, mode and trigger, delivery totals, and the three tasks with the most turns. `--json` prints the same report as JSON for scripts; `--limit` sets how many recent turns to show, and `--orchestrator`/`--router-service` select nondefault names.
+
+```sh
+export FLY_API_TOKEN="$(fly tokens create sprites --org YOUR_FLY_ORG --name mylca)"
+go run ./cmd/mylca status --org YOUR_FLY_ORG
+```
+
+It reads the database by running `glue-router dbdump` on the orchestrator over the Sprites API. The router opens its own database read-only and prints a JSON snapshot, so the report reflects live state in the `-wal` without copying files or needing any extra tool on the Sprite. `dbdump` was added to the router, so an orchestrator deployed before this change must be updated with `mylca update orchestrator` before `status` works.

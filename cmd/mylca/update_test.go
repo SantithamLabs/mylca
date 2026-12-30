@@ -361,19 +361,19 @@ func TestOrchestratorConfigCreatesMissingSweepFile(t *testing.T) {
 	}
 }
 
-func TestUpdaterCLI(t *testing.T) {
+func TestUpdateCLI(t *testing.T) {
 	for _, args := range [][]string{{"worker"}, {"orchestrator", "--org", "-other"}, {"orchestrator", "--org", "other", "--upgrade-existing"}, {"worker", "--org", "other", "--timeout", "0s"}, {"worker-config", "--org", "other"}, {"orchestrator-config", "--org", "other"}} {
-		if _, _, err := parse(args, io.Discard); err == nil {
+		if _, _, err := parseUpdate(args, io.Discard); err == nil {
 			t.Fatalf("accepted invalid arguments: %v", args)
 		}
 	}
-	if _, _, err := parse([]string{"worker", "--help"}, io.Discard); !errors.Is(err, flag.ErrHelp) {
+	if _, _, err := parseUpdate([]string{"worker", "--help"}, io.Discard); !errors.Is(err, flag.ErrHelp) {
 		t.Fatal(err)
 	}
 	t.Setenv("FLY_API_TOKEN", " ")
 	t.Setenv("FLY_ACCESS_TOKEN", "not-the-required-variable")
 	var diagnostic bytes.Buffer
-	if err := run([]string{"orchestrator", "--org", "other"}, io.Discard, &diagnostic); err == nil || !strings.Contains(diagnostic.String(), "export FLY_API_TOKEN=") || !strings.Contains(diagnostic.String(), "--org other") {
+	if err := runUpdate(t.Context(), []string{"orchestrator", "--org", "other"}, io.Discard, &diagnostic); err == nil || !strings.Contains(diagnostic.String(), "export FLY_API_TOKEN=") || !strings.Contains(diagnostic.String(), "--org other") {
 		t.Fatalf("missing token did not fail with setup instructions: %v, %s", err, &diagnostic)
 	}
 }

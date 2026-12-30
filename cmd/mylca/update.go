@@ -182,7 +182,7 @@ func (u *updater) updateTemplate(ctx context.Context, router service, comment st
 			err = errors.Join(err, u.fly.coldStop(cleanup, template))
 		}()
 		audit := func() error {
-			_, err := u.fly.exec(ctx, template, nil, "/bin/bash", "-c", auditTemplate, "mylca-updater", workspace)
+			_, err := u.fly.exec(ctx, template, nil, "/bin/bash", "-c", auditTemplate, "mylca", workspace)
 			return flyError(ctx, "audit Worker template", err)
 		}
 		if err := audit(); err != nil {
@@ -194,7 +194,7 @@ func (u *updater) updateTemplate(ctx context.Context, router service, comment st
 		if err := audit(); err != nil {
 			return err
 		}
-		id, err = u.fly.checkpoint(ctx, template, "mylca-updater: "+comment)
+		id, err = u.fly.checkpoint(ctx, template, "mylca: "+comment)
 		return err
 	}()
 	if err != nil {
