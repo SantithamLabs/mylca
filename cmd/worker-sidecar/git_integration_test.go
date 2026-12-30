@@ -38,6 +38,10 @@ type workerFixture struct {
 	writes                            int
 	prBody, prBase                    string
 	reviews, inline, general          []map[string]any
+	botPRReviews                      []map[string]any
+	reviewRequests                    []string
+	reviewDenials                     int
+	reviewerPending, denyReview       bool
 }
 
 func (f *workerFixture) clean(b []byte) {
@@ -101,6 +105,7 @@ func newWorkerFixture(t *testing.T) *workerFixture {
 }
 
 const botJSON = `{"id":99,"login":"bot"}`
+const issueAuthorJSON = `{"id":21,"login":"issue-author","type":"User"}`
 const forkRef = "refs/heads/mylca/issue-7"
 
 func (f *workerFixture) head() string { return testgit.Git(f.t, f.git.Fork, "rev-parse", forkRef) }
@@ -142,6 +147,26 @@ func (f *workerFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		return rr.Result(), nil
 	case "actions/jobs/31/steps/2/logs":
 		fmt.Fprint(rr, "failed assertion\nTOKEN=sensitive")
+		return rr.Result(), nil
+	}
+	if r.Method == "POST" && path == "pulls/9/requested_reviewers" {
+		var body struct{ Reviewers []string }
+		if json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Reviewers) != 1 || body.Reviewers[0] != "issue-author" {
+			f.t.Error("review should be requested from the issue author")
+		}
+		if f.denyReview {
+			f.reviewDenials++
+			rr.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(rr, `{"message":"Forbidden"}`)
+		} else {
+			if f.reviewerPending {
+				f.t.Error("duplicated a pending request")
+			}
+			f.reviewRequests = append(f.reviewRequests, f.head())
+			f.reviewerPending = true
+			rr.WriteHeader(http.StatusCreated)
+			fmt.Fprint(rr, `{}`)
+		}
 		return rr.Result(), nil
 	}
 	if r.Method != "GET" {
@@ -207,14 +232,28 @@ func (f *workerFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		if f.withdraw || f.revokeAfterPush.Load() && f.pushes.Load() > 0 {
 			assigned = ""
 		}
-		fmt.Fprintf(rr, `{"number":7,"state":"open","title":"Change","assignees":[%s]}`, assigned)
+		fmt.Fprintf(rr, `{"number":7,"state":"open","title":"Change","user":%s,"assignees":[%s]}`, issueAuthorJSON, assigned)
+	case "pulls/9/reviews":
+		reviews := f.botPRReviews
+		if reviews == nil {
+			reviews = []map[string]any{}
+		}
+		json.NewEncoder(rr).Encode(reviews)
+	case "pulls/9/reviews/31":
+		fmt.Fprint(rr, `{"id":31,"state":"CHANGES_REQUESTED","user":{"login":"another-reviewer","id":22}}`)
+	case "pulls/9/reviews/31/comments":
+		fmt.Fprint(rr, `[]`)
 	case "pulls/9", "pulls":
 		state := "open"
 		if f.closed {
 			state = "closed"
 		}
 		body, _ := json.Marshal(f.prBody)
-		pr := fmt.Sprintf(`{"number":9,"state":%q,"user":%s,"base":{"ref":%q,"repo":{"id":1}},"head":{"ref":"mylca/issue-7","repo":{"id":2},"sha":%q},"body":%s}`, state, botJSON, f.prBase, f.head(), body)
+		requested := ""
+		if f.reviewerPending {
+			requested = issueAuthorJSON
+		}
+		pr := fmt.Sprintf(`{"number":9,"state":%q,"user":%s,"base":{"ref":%q,"repo":{"id":1}},"head":{"ref":"mylca/issue-7","repo":{"id":2},"sha":%q},"body":%s,"requested_reviewers":[%s]}`, state, botJSON, f.prBase, f.head(), body, requested)
 		if path == "pulls" {
 			pr = "[" + pr + "]"
 		}
@@ -449,10 +488,18 @@ func TestWorkerGitPublication(t *testing.T) {
 	if first.PRNumber != 9 || first.PushedSHA != f.head() || f.pushes.Load() != 1 {
 		t.Fatalf("initial %+v", first)
 	}
-	e.PRNumber = 9
+	if len(f.reviewRequests) != 1 || f.reviewRequests[0] != first.PushedSHA {
+		t.Fatalf("initial review requests: %v", f.reviewRequests)
+	}
+	f.reviewerPending = false
+	f.botPRReviews = []map[string]any{{"user": json.RawMessage(issueAuthorJSON), "state": "CHANGES_REQUESTED", "commit_id": first.PushedSHA}}
+	e.PRNumber, e.ReviewID = 9, 31
 	second := f.run("update", "CODE", "PUSHED", e, nil)
 	if second.PRNumber != 9 || second.PushedSHA != f.head() || second.PushedSHA == first.PushedSHA || f.pushes.Load() != 2 {
 		t.Fatalf("follow-up %+v", second)
+	}
+	if len(f.reviewRequests) != 2 || f.reviewRequests[1] != second.PushedSHA {
+		t.Fatalf("follow-up review requests: %v", f.reviewRequests)
 	}
 	if testgit.Git(t, f.git.Fork, "rev-parse", forkRef+"^") != first.PushedSHA || testgit.Git(t, f.git.Up, "rev-parse", "main") != f.git.Main {
 		t.Fatal("unexpected refs")
@@ -471,6 +518,16 @@ func TestWorkerGitPublication(t *testing.T) {
 	res = f.run("visibility", "CODE", "PUSHED", e, func() { f.public = true })
 	if res.Status != resultStatusFailed || f.pushes.Load() != 3 {
 		t.Fatal(res)
+	}
+}
+
+func TestWorkerGitReviewRequestDenied(t *testing.T) {
+	f := newWorkerFixture(t)
+	f.denyReview = true
+	testgit.Git(t, f.git.Fork, "update-ref", "-d", forkRef)
+	res := f.run("initial", "CODE", "PUSHED", github.Event{ForkRepoID: 2, IssueNumber: 7}, nil)
+	if f.reviewDenials != 1 || res.Outcome != "PUSHED" || res.PRNumber != 9 || res.PushedSHA != f.head() {
+		t.Fatalf("review request denied %d times; outcome: %+v", f.reviewDenials, res)
 	}
 }
 
@@ -543,6 +600,9 @@ func TestWorkerGitRepair(t *testing.T) {
 	res := f.run("repair", "CODE", "PUSHED", e, nil)
 	if !res.CIRepairRan || res.PRNumber != 9 || res.PushedSHA != f.head() || res.PushedSHA == e.WorkflowRun.HeadSHA {
 		t.Fatal(res)
+	}
+	if len(f.reviewRequests) != 0 {
+		t.Fatalf("CI repair requested review: %v", f.reviewRequests)
 	}
 	e.WorkflowRun.HeadSHA = res.PushedSHA
 	blocked := f.run("no-fix", "CODE", "NO_CHANGES", e, nil)

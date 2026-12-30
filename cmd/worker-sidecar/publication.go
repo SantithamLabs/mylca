@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/dkh/mylca/internal/credentialtext"
 	"github.com/dkh/mylca/internal/github"
@@ -188,6 +190,17 @@ func (p githubPublisher) publish(ctx context.Context, turn dispatch, a *github.W
 	if err != nil {
 		return nil, err
 	}
+	return plan.confirmed(ctx, turn, a.API, t, id)
+}
+
+func (plan publication) confirmed(ctx context.Context, turn dispatch, api *github.API, target github.TurnContext, id int64) (json.RawMessage, error) {
+	if plan.Outcome == "PUSHED" {
+		requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := api.RequestIssueAuthorReview(requestCtx, target, turn.Event, plan.Publication, id); err != nil {
+			log.Printf("PR #%d published; could not request issue-author review: %v", id, err)
+		}
+	}
 	return plan.result(turn, id)
 }
 
@@ -267,7 +280,7 @@ func (p githubPublisher) Reconcile(ctx context.Context, turn dispatch, a *github
 		return pending, err
 	}
 	if id > 0 {
-		outcome, err := plan.result(turn, id)
+		outcome, err := plan.confirmed(ctx, turn, a.API, *progress.Target, id)
 		return PublishReconciliation{Status: PublishConfirmed, Outcome: outcome}, err
 	}
 	// Allow for delayed visibility. Require two complete, separated reads

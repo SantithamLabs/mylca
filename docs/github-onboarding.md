@@ -33,6 +33,12 @@ After provisioning, [connect the signed organization webhook](github-webhook.md)
 
 For live acceptance, repeat on disposable public and private repositories. Record the repository IDs, fork parent and visibility, PR head and admission outcomes before and after rename and revocation. Keep private content out of evidence. This is deployment testing (E10-02), not a prerequisite for publishing the runbook.
 
+### Automatic review requests
+
+The bot requests a review from the issue author when it opens a PR, and again after it publishes changes in response to PR feedback. It does not send another request if one is still pending or the author already reviewed the published commit. Automatic CI repairs do not request review.
+
+If GitHub denies review requests with the bot's **Read** role, grant **Triage** only on repositories where you want automatic requests. Triage also permits issue and PR management; it does not permit pushing or merging. Do not grant **Write**, **Maintain**, or **Admin**. The issue author must be eligible to review the PR. A failed request is logged by the Worker and does not undo publication.
+
 ## Credentials and spending
 
 Track expiry dates and non-secret Connector/token IDs. Rotate before expiry, verify the replacement, then revoke the old credential. If compromised, revoke immediately and pause affected work. Keep GitHub credentials, provider keys and Fly administrator tokens off guests, out of command histories and out of logs.
