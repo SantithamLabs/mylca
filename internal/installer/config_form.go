@@ -27,6 +27,7 @@ type ModelEntry struct {
 	Alias             string `json:"alias"`
 	ConnectorProvider string `json:"connector_provider"`
 	UpstreamModel     string `json:"upstream_model"`
+	ReasoningEffort   string `json:"reasoning_effort,omitempty"`
 }
 
 // InstallConfig holds all configuration form values collected by the installer UI.
@@ -420,8 +421,9 @@ func validateModels(cfg InstallConfig, errs map[string]string) (config.Catalog, 
 			errs[fmt.Sprintf("models[%d].upstream_model", i)] = "upstream_model is required"
 		}
 		doc.Models[alias] = config.Model{
-			Provider: provider,
-			Upstream: upstream,
+			Provider:        provider,
+			Upstream:        upstream,
+			ReasoningEffort: strings.TrimSpace(m.ReasoningEffort),
 		}
 	}
 

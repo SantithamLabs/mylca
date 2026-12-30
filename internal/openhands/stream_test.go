@@ -121,7 +121,7 @@ func TestPinnedStreams(t *testing.T) {
 	for i, provider := range []string{"openai", "openai", "gemini", "openrouter"} {
 		turn := fmt.Sprintf("turn-%d", i)
 		t.Log("turn", turn, provider)
-		m := LLM{"openai/gpt-4.1-mini", gw.URL + "/v1", "unused", "chat", true, true}
+		m := LLM{"openai/gpt-4.1-mini", gw.URL + "/v1", "unused", "chat", true, true, "medium"}
 		if i == 2 {
 			if err := s.Stop(ctx); err != nil {
 				t.Fatal(err)

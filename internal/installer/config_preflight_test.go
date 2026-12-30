@@ -38,6 +38,24 @@ func TestValidateInstallConfigDefaultsAndErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("preserves per-model reasoning effort in the Worker catalog", func(t *testing.T) {
+		in := sampleValidInstallConfig()
+		in.Models[1].ReasoningEffort = "high"
+		validated, errs := ValidateInstallConfig(in)
+		if len(errs) != 0 {
+			t.Fatal(errs)
+		}
+		models := validated.Catalog.Models
+		if models[in.Models[0].Alias].ReasoningEffort != "medium" || models[in.Models[1].Alias].ReasoningEffort != "high" {
+			t.Fatal(models)
+		}
+
+		in.Models[1].ReasoningEffort = "turbo"
+		if _, errs := ValidateInstallConfig(in); !strings.Contains(errs["models"], "reasoning_effort") {
+			t.Fatal(errs)
+		}
+	})
+
 	t.Run("reports field-level errors via internal/config rules", func(t *testing.T) {
 		in := sampleValidInstallConfig()
 		in.GitHubOrgID = "not-a-number"

@@ -107,7 +107,7 @@ func localServer(t *testing.T) *Server {
 func TestPinnedServer(t *testing.T) {
 	s := localServer(t)
 	ctx := t.Context()
-	llm := LLM{"openai/gpt-4.1-mini", "http://127.0.0.1:1/v1", "unused", "chat", true, true}
+	llm := LLM{"openai/gpt-4.1-mini", "http://127.0.0.1:1/v1", "unused", "chat", true, true, "medium"}
 	id, err := s.Client.Open(ctx, llm)
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +141,7 @@ func TestBindOrder(t *testing.T) {
 				LLM LLM `json:"llm"`
 			}
 			json.NewDecoder(r.Body).Decode(&b)
-			calls = append(calls, b.LLM.Model)
+			calls = append(calls, b.LLM.Model+":"+b.LLM.ReasoningEffort)
 			fmt.Fprintf(w, `{"success":%t}`, b.LLM.Model != "bad")
 		case "events":
 			calls = append(calls, "prompt")
@@ -153,19 +153,25 @@ func TestBindOrder(t *testing.T) {
 	defer srv.Close()
 	c := New(t.TempDir())
 	c.base = srv.URL
-	run := func(gen uint64, name string) error {
-		got, err := c.Bind(t.Context(), gen, LLM{Model: name})
+	run := func(gen uint64, name, effort string) error {
+		got, err := c.Bind(t.Context(), gen, LLM{Model: name, ReasoningEffort: effort})
 		if err != nil {
 			return err
 		}
 		return c.Submit(t.Context(), got, "turn", "task")
 	}
-	for i, m := range []string{"first", "first", "next", "next", "bad"} {
-		if err := run(uint64(1+i/3), m); (err != nil) != (m == "bad") {
+	for _, tc := range []struct {
+		gen           uint64
+		model, effort string
+	}{
+		{1, "first", "medium"}, {1, "first", "medium"}, {1, "first", "high"},
+		{1, "next", "low"}, {2, "next", "low"}, {2, "bad", "none"},
+	} {
+		if err := run(tc.gen, tc.model, tc.effort); (err != nil) != (tc.model == "bad") {
 			t.Fatal(err)
 		}
 	}
-	if strings.Join(calls, ",") != "create,prompt,prompt,next,prompt,next,prompt,bad" {
+	if strings.Join(calls, ",") != "create,prompt,prompt,first:high,prompt,next:low,prompt,next:low,prompt,bad:none" {
 		t.Fatal(calls)
 	}
 }

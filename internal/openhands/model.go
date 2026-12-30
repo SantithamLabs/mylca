@@ -14,12 +14,13 @@ import (
 )
 
 type LLM struct {
-	Model       string `json:"model"`
-	BaseURL     string `json:"base_url"`
-	APIKey      string `json:"api_key"`
-	APIMode     string `json:"api_mode"`
-	Stream      bool   `json:"stream"`
-	NativeTools bool   `json:"native_tool_calling"`
+	Model           string `json:"model"`
+	BaseURL         string `json:"base_url"`
+	APIKey          string `json:"api_key"`
+	APIMode         string `json:"api_mode"`
+	Stream          bool   `json:"stream"`
+	NativeTools     bool   `json:"native_tool_calling"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 func Resolve(ctx context.Context, c config.Catalog, g connectors.Gateway, alias string) (LLM, error) {
@@ -31,16 +32,22 @@ func Resolve(ctx context.Context, c config.Catalog, g connectors.Gateway, alias 
 }
 
 func configure(m config.Model, g connectors.ModelGateway) (LLM, error) {
-	llm := LLM{APIKey: "unused", APIMode: "chat", Stream: true, NativeTools: true}
+	llm := LLM{APIKey: "unused", APIMode: "chat", Stream: true, NativeTools: true, ReasoningEffort: m.ReasoningEffort}
 	base := strings.TrimRight(g.BaseURL, "/")
 	if m.Provider == "gemini" {
 		llm.Model = "gemini/" + m.Upstream
 		llm.BaseURL = base + "/v1beta"
 		return llm, nil
 	}
-	prefix, err := chatPrefix(g.Endpoints)
-	if err != nil {
-		return LLM{}, err
+	// Fly's built-in OpenRouter gateway uses /v1 even when discovery omits
+	// the endpoints field. Still validate an explicit advertisement.
+	prefix := "/v1"
+	if m.Provider != "openrouter" || len(g.Endpoints) != 0 {
+		var err error
+		prefix, err = chatPrefix(g.Endpoints)
+		if err != nil {
+			return LLM{}, err
+		}
 	}
 	if m.Provider == "openrouter" {
 		llm.Model = "openrouter/" + m.Upstream

@@ -169,6 +169,8 @@ Run `devenv test` for the complete suite. It syncs the frozen environment and ru
 
 The Worker reads `deploy/models.yaml` relative to its launch directory. Set `MYLCA_MODELS` to an absolute catalog path when launching elsewhere. Each selected provider must have one allowed Connector. A PR conversation mention can include `/model <alias>` if its author has current write access.
 
+Set `reasoning_effort` on each model alias in the catalog, or use **Reasoning Effort** in the installer. Values are `none`, `low`, `medium`, `high`, and `xhigh`; omitting it defaults to `medium`. The Worker passes the setting to OpenHands; the model and provider determine which levels take effect. Switching models with `/model <alias>` also uses the new alias’s effort setting.
+
 ## Run the local Fly.io graphical installer
 
 To provision `mylca` on Fly.io Sprites 2 through a guided local web UI, sign in with `flyctl` (optional; you can also paste a token in the UI) and launch `cmd/mylca-installer`:

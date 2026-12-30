@@ -240,6 +240,19 @@
       row.appendChild(lbl);
     });
 
+    const effortLabel = document.createElement("label");
+    effortLabel.className = "field";
+    const effortTitle = document.createElement("span");
+    effortTitle.textContent = "Reasoning Effort";
+    const effort = document.createElement("select");
+    effort.setAttribute("data-model-field", "reasoning_effort");
+    for (const level of ["none", "low", "medium", "high", "xhigh"]) {
+      effort.add(new Option(level, level));
+    }
+    effort.value = entry.reasoning_effort || "medium";
+    effortLabel.append(effortTitle, effort);
+    row.appendChild(effortLabel);
+
     const alias = row.querySelector('[data-model-field="alias"]');
     const provider = row.querySelector('[data-model-field="connector_provider"]');
     const upstream = row.querySelector('[data-model-field="upstream_model"]');
@@ -334,6 +347,7 @@
           alias: row.querySelector('[data-model-field="alias"]').value.trim(),
           connector_provider: row.querySelector('[data-model-field="connector_provider"]').value.trim(),
           upstream_model: row.querySelector('[data-model-field="upstream_model"]').value.trim(),
+          reasoning_effort: row.querySelector('[data-model-field="reasoning_effort"]').value,
         });
       });
     }
