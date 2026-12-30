@@ -34,7 +34,7 @@ func TestGuardedPush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = checkout.Install(ctx, p); err != nil {
+	if _, err = checkout.Install(ctx, p, "bot", "99+bot@users.noreply.github.com"); err != nil {
 		t.Fatal(err)
 	}
 	project := filepath.Join(root, "project")

@@ -140,6 +140,8 @@ The tests use divergent local repositories, a Smart HTTP gateway and a simulated
 
 Worker turns require `GITHUB_ORG_ID`, `GITHUB_BOT_LOGIN`, `GITHUB_API_CONNECTOR_ID` and `GITHUB_GIT_CONNECTOR_ID`. Set only the Connector IDs in the guest. Keep credentials in the gateway.
 
+New commits use the authenticated bot's GitHub `noreply` address for authorship. Existing commits and `Co-authored-by` trailers are not rewritten.
+
 The E07 agent adapter receives the pinned checkout at `/workspace/project`, current GitHub context and review diff. It must commit coding changes on detached HEAD and report JSON with a nonempty `summary` and an `outcome` of `PUSHED`, `NO_CHANGES`, `BLOCKED`, `COMMENT`, `REQUEST_CHANGES` or `REPLIED` as appropriate. Include a short `reason` for `BLOCKED`. Here `PUSHED` requests publication. The sidecar verifies the commit, pushes and confirms the PR before reporting success. The adapter must provide tool exit verification before publication or checkout reuse.
 
 ## Edit Worker prompts

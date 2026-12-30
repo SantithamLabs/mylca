@@ -78,7 +78,7 @@ func TestInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diff, err := s.Install(ctx, pin)
+	diff, err := s.Install(ctx, pin, "bot", "99+bot@users.noreply.github.com")
 	if err != nil || !strings.Contains(diff, "+human") || strings.Contains(diff, "upstream") {
 		t.Fatalf("diff %q %v", diff, err)
 	}

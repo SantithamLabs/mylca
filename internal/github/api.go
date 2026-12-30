@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,6 +87,15 @@ func verifyBot(ctx context.Context, gateway connectors.Gateway, base, login stri
 		return nil, errors.New("GitHub connector account mismatch")
 	}
 	return &API{gateway: gateway, client: client, bot: bot, orgID: orgID}, nil
+}
+
+// BotCommitIdentity returns the verified account's GitHub noreply identity.
+func (api *API) BotCommitIdentity() (name, email string, err error) {
+	login, id := api.bot.GetLogin(), api.bot.GetID()
+	if id <= 0 || !validPart(login) {
+		return "", "", errors.New("cannot determine GitHub bot commit identity")
+	}
+	return login, strconv.FormatInt(id, 10) + "+" + login + "@users.noreply.github.com", nil
 }
 
 type Repository struct {

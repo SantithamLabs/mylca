@@ -367,7 +367,12 @@ func (f *workerFixture) run(id, mode, outcome string, e github.Event, change fun
 	}
 	if outcome == "PUSHED" {
 		testgit.Git(t, project, "add", "binary")
-		testgit.Git(t, project, "commit", "--allow-empty", "-m", id)
+		commit := exec.CommandContext(ctx, "git", "commit", "--allow-empty", "-m", id, "-m", "Co-authored-by: openhands <openhands@all-hands.dev>")
+		commit.Dir = project
+		commit.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + f.root, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		if out, err := commit.CombinedOutput(); err != nil {
+			t.Fatalf("agent commit: %v: %s", err, out)
+		}
 	}
 	if change != nil {
 		change()
@@ -500,6 +505,12 @@ func TestWorkerGitPublication(t *testing.T) {
 	}
 	if len(f.reviewRequests) != 2 || f.reviewRequests[1] != second.PushedSHA {
 		t.Fatalf("follow-up review requests: %v", f.reviewRequests)
+	}
+	for _, head := range []string{first.PushedSHA, second.PushedSHA} {
+		const want = "bot <99+bot@users.noreply.github.com>\nbot <99+bot@users.noreply.github.com>\nCo-authored-by: openhands <openhands@all-hands.dev>"
+		if got := testgit.Git(t, f.git.Fork, "show", "-s", "--format=%an <%ae>%n%cn <%ce>%n%b", head); got != want {
+			t.Fatalf("published commit identity and trailer: %q", got)
+		}
 	}
 	if testgit.Git(t, f.git.Fork, "rev-parse", forkRef+"^") != first.PushedSHA || testgit.Git(t, f.git.Up, "rev-parse", "main") != f.git.Main {
 		t.Fatal("unexpected refs")

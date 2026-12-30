@@ -69,6 +69,10 @@ func (w workspaceManager) prepare(ctx context.Context, turn dispatch, a *github.
 	if err := w.reusable(ctx, turn.TurnID); err != nil {
 		return err
 	}
+	authorName, authorEmail, err := a.API.BotCommitIdentity()
+	if err != nil {
+		return err
+	}
 	target, err := a.API.LoadTurn(ctx, turn.Mode, turn.Event)
 	if err != nil && len(turn.Event.CIFailures) > 0 {
 		return github.ErrSkipRepair
@@ -94,7 +98,7 @@ func (w workspaceManager) prepare(ctx context.Context, turn dispatch, a *github.
 	if err = writeFileAtomic(filepath.Join(w.root, ".project-turn"), []byte(turn.TurnID)); err != nil {
 		return err
 	}
-	diff, err := repo.Install(ctx, pin)
+	diff, err := repo.Install(ctx, pin, authorName, authorEmail)
 	if err != nil {
 		return err
 	}

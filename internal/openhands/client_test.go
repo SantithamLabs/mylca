@@ -61,8 +61,15 @@ func TestReconnect(t *testing.T) {
 func TestServerCommand(t *testing.T) {
 	t.Setenv("OH_SECRET_KEY", "secret")
 	t.Setenv("OH_SESSION_API_KEYS_1", "key")
+	t.Setenv("GIT_AUTHOR_EMAIL", "unexpected@example.org")
+	t.Setenv("GIT_COMMITTER_EMAIL", "unexpected@example.org")
 	root := t.TempDir()
 	cmd := NewServer(New(root)).command()
+	for _, entry := range cmd.Env {
+		if strings.HasPrefix(entry, "GIT_AUTHOR_") || strings.HasPrefix(entry, "GIT_COMMITTER_") {
+			t.Fatalf("Agent Server environment overrides checkout Git identity: %q", entry)
+		}
+	}
 	if !strings.Contains(strings.Join(cmd.Env, " "), "XDG_CACHE_HOME="+filepath.Join(root, ".cache")) {
 		t.Fatal("cache in disposable checkout")
 	}

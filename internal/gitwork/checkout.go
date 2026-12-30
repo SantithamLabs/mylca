@@ -9,7 +9,7 @@ import (
 
 // Install replaces only project. The caller owns the workspace lock and
 // must confirm durable prior output and tool exit before installation.
-func (s *Session) Install(ctx context.Context, p Pin) (string, error) {
+func (s *Session) Install(ctx context.Context, p Pin, authorName, authorEmail string) (string, error) {
 	if !sha.MatchString(p.InputHeadSHA) {
 		return "", ErrStale
 	}
@@ -28,6 +28,12 @@ func (s *Session) Install(ctx context.Context, p Pin) (string, error) {
 		}
 	}
 	if _, err := s.git(ctx, "checkout", "--quiet", "--detach", p.InputHeadSHA); err != nil {
+		return "", err
+	}
+	if _, err := s.git(ctx, "config", "--local", "user.name", authorName); err != nil {
+		return "", err
+	}
+	if _, err := s.git(ctx, "config", "--local", "user.email", authorEmail); err != nil {
 		return "", err
 	}
 	project := filepath.Join(filepath.Dir(s.dir), "project")

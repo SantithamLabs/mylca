@@ -42,7 +42,7 @@ func (s *Server) command() *exec.Cmd {
 	}
 	cmd.Env = append(cmd.Env, "HOME="+cmd.Dir, "OH_CONVERSATIONS_PATH="+filepath.Join(cmd.Dir, "conversations"),
 		"OH_WORKSPACE_PATH="+filepath.Join(root, "project"), "OH_TELEMETRY_CONSENT=false", "LITELLM_LOCAL_MODEL_COST_MAP=True",
-		"XDG_CACHE_HOME="+filepath.Join(root, ".cache"), "GIT_AUTHOR_NAME=mylca", "GIT_COMMITTER_NAME=mylca", "GIT_AUTHOR_EMAIL=mylca@localhost", "GIT_COMMITTER_EMAIL=mylca@localhost")
+		"XDG_CACHE_HOME="+filepath.Join(root, ".cache"))
 	return cmd
 }
 func (s *Server) pidPath() string { return filepath.Join(s.Client.root, ".context", "agent.pid") }
