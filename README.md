@@ -182,7 +182,7 @@ Run from the repository root. Leave the binary fields blank to build both Go com
 
 The installer pre-fills `FLY_BILLING_URL` from the Fly organization slug. Override it if you use a custom HTTPS billing endpoint. If the endpoint requires authentication, provide a separate read-only `FLY_BILLING_TOKEN`. The installer checks the current period's gross `usage_cents` before credits. Without a working billing endpoint, new turns stay queued.
 
-Verification checks Connector isolation, private routes, loopback Agent Server access, sandboxed Nix builds, HTTPS and host egress policy. The orchestrator destroys the disposable Worker even after a failed check. If its destroy grant fails, remove the named Worker manually before retrying.
+Verification uses the orchestrator's scoped credentials to fork and inspect a disposable Worker, then checks Connector isolation, private routes, loopback Agent Server access, sandboxed Nix builds, HTTPS and host egress policy. The orchestrator destroys the disposable Worker even after a failed check. If its destroy grant fails, remove the named Worker manually before retrying.
 
 ### OpenRouter models
 
@@ -192,13 +192,13 @@ Enter your OpenRouter API key in the write-only field. The installer provisions 
 
 ### GitHub readiness
 
-Preflight checks the bot's classic PAT (exactly `repo` and `workflow`), canonical organization login and numeric ID, repositories visible to the bot, upstream permissions, default-branch checks and existing forks. It repeats these checks before provisioning. A failed check or unconfirmed identity blocks installation. **Unverifiable** means review the setting in GitHub; it is not a pass. **Not applicable** includes checks that must wait for deployment.
+Preflight checks the bot's classic PAT (exactly `repo` and `workflow`), canonical organization login and numeric ID, and organization-wide base permissions, private forking and fork PR policies. It repeats these checks before provisioning. A failed check or unconfirmed identity blocks installation. **Unverifiable** means review the setting in GitHub; it is not a pass. The installer does not audit individual repositories or bot forks.
 
-For organization and repository policies, supply a separate operator token with read access to organization and repository administration, Actions settings and organization webhooks. The installer makes only GitHub GET requests with this credential; it is not saved in run state or sent to Fly. Leave it blank to review privileged settings manually. Never give the bot administrator permissions.
+For privileged checks, supply a separate operator token with read access to the organization's administration, Actions policies and webhooks. The installer makes only GitHub GET requests with this credential; it is not saved in run state or sent to Fly. Leave it blank to review privileged settings manually. Never give the bot administrator permissions.
 
-Use the [onboarding checklist](docs/github-onboarding.md#before-granting-access-to-a-repository) to resolve findings before granting Read access. Review [credentials and spending](docs/github-onboarding.md#credentials-and-spending) before the first token expires.
+Use the [onboarding checklist](docs/github-onboarding.md#before-granting-access-to-a-repository) before granting the bot Read access to a repository. Review [credentials and spending](docs/github-onboarding.md#credentials-and-spending) before the first token expires.
 
-[Connect the signed GitHub organization webhook](docs/github-webhook.md) using the handoff URL. Refresh GitHub checks to inspect the saved settings, then verify delivery and deduplication separately.
+After installation, [connect the signed GitHub organization webhook](docs/github-webhook.md) using the handoff URL. Refresh GitHub checks to inspect the saved settings, then verify delivery and deduplication separately.
 
 ### Local Fly authentication
 

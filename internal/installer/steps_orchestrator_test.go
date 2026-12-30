@@ -21,8 +21,8 @@ func TestOrchestratorEnvExcludesGitAndAdminSecrets(t *testing.T) {
 	if len(errs) != 0 {
 		t.Fatalf("ValidateInstallConfig: %v", errs)
 	}
-	env := OrchestratorEnv(cfg, "conn_api", "v1-ckpt", "scoped_sprites_tok_123")
-	if env["GITHUB_API_CONNECTOR_ID"] != "conn_api" || env["WORKER_TEMPLATE_CHECKPOINT_ID"] != "v1-ckpt" || env["SPRITES_API_TOKEN"] != "scoped_sprites_tok_123" {
+	env := orchestratorEnv(cfg, "conn_api", "v1-ckpt", orchestratorSpriteTokens{control: "fork_token", workerRead: "worker_read_token"})
+	if env["GITHUB_API_CONNECTOR_ID"] != "conn_api" || env["WORKER_TEMPLATE_CHECKPOINT_ID"] != "v1-ckpt" || env["SPRITES_API_TOKEN"] != "fork_token" || env["SPRITES_WORKER_READ_TOKEN"] != "worker_read_token" {
 		t.Fatalf("missing expected orchestrator env keys: %+v", env)
 	}
 	if _, hasGit := env["GITHUB_GIT_CONNECTOR_ID"]; hasGit {
@@ -48,7 +48,12 @@ func TestProvisionOrchestratorStepGrantsStatePreservationAndCron(t *testing.T) {
 	var cronWrites int
 	var sweepEnv map[string]any
 	var webhookEnv map[string]any
-	var tokenPayload map[string]any
+	type tokenScope struct {
+		Sprites    map[string][]string `json:"sprites"`
+		NamePrefix string              `json:"name_prefix"`
+		TTL        int64               `json:"ttl"`
+	}
+	var tokenScopes []tokenScope
 
 	spritesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -78,11 +83,24 @@ func TestProvisionOrchestratorStepGrantsStatePreservationAndCron(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"size":10}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/tokens":
-			_ = json.NewDecoder(r.Body).Decode(&tokenPayload)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id":    "tok_scoped_1",
-				"token": "spr_scoped_secret_value",
-			})
+			var scope tokenScope
+			if err := json.NewDecoder(r.Body).Decode(&scope); err != nil {
+				http.Error(w, "invalid token request", http.StatusBadRequest)
+				return
+			}
+			for name := range scope.Sprites {
+				if name != "*" && name != "orchestrator" && name != "worker-template" {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": "unknown sprite " + name})
+					return
+				}
+			}
+			tokenScopes = append(tokenScopes, scope)
+			id, token := "tok_control", "spr_scoped_secret_value"
+			if scope.NamePrefix == "wk-" {
+				id, token = "tok_worker_read", "spr_worker_read_secret"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": id, "token": token})
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/orchestrator/services/webhook":
 			var svc map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&svc)
@@ -210,14 +228,17 @@ sudo() { test "$1" = -n || return 1; shift; command "$@"; }
 	if len(createdGrants) != 3 {
 		t.Errorf("createdGrants = %v, want 3 newly created grants", createdGrants)
 	}
-	if webhookEnv["SPRITES_API_TOKEN"] != "spr_scoped_secret_value" {
-		t.Errorf("orchestrator did not receive scoped SPRITES_API_TOKEN")
+	if webhookEnv["SPRITES_API_TOKEN"] != "spr_scoped_secret_value" || webhookEnv["SPRITES_WORKER_READ_TOKEN"] != "spr_worker_read_secret" {
+		t.Error("orchestrator did not receive both scoped Sprites credentials")
 	}
-	if webhookEnv["SPRITES_API_TOKEN"] == "fm2_admin_token_never_on_guest" {
-		t.Errorf("admin Fly token must never be placed on orchestrator")
+	wantScopes := []tokenScope{
+		{TTL: 30 * 24 * 3600, Sprites: map[string][]string{
+			"*": {"create"}, "worker-template": {"read", "fork"}, "orchestrator": {"read"},
+		}},
+		{TTL: 30 * 24 * 3600, NamePrefix: "wk-", Sprites: map[string][]string{"*": {"read"}}},
 	}
-	if tokenPayload == nil || tokenPayload["ttl"] == nil {
-		t.Errorf("expected short-lived TTL on minted SPRITES_API_TOKEN: %+v", tokenPayload)
+	if !reflect.DeepEqual(tokenScopes, wantScopes) {
+		t.Errorf("token scopes = %+v, want %+v", tokenScopes, wantScopes)
 	}
 	wantCron := map[string]any{
 		"enabled": true,
@@ -234,10 +255,12 @@ sudo() { test "$1" = -n || return 1; shift; command "$@"; }
 	if done.Artifacts.WebhookURL != "https://orchestrator.sprites.app/webhooks/github" {
 		t.Errorf("WebhookURL = %q, want https://orchestrator.sprites.app/webhooks/github", done.Artifacts.WebhookURL)
 	}
-	// Ensure scoped token was scrubbed from all snapshot logs/artifacts.
+	// Neither deployment credential should appear in snapshot logs/artifacts.
 	raw, _ := json.Marshal(done)
-	if strings.Contains(string(raw), "spr_scoped_secret_value") {
-		t.Errorf("scoped SPRITES_API_TOKEN leaked into run snapshot")
+	for _, token := range []string{"spr_scoped_secret_value", "spr_worker_read_secret"} {
+		if strings.Contains(string(raw), token) {
+			t.Error("scoped Sprites token leaked into run snapshot")
+		}
 	}
 	snap, err = eng.Start(cfg, flyClient, "fm2_admin_token_never_on_guest")
 	if err != nil {

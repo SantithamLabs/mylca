@@ -28,7 +28,7 @@ func (p *Provisioner) destroyWorker(ctx context.Context, name string, run func(c
 	if err == nil {
 		return nil
 	}
-	_, lookupErr := p.client.Sprites.Get(ctx, name)
+	_, lookupErr := p.workerReader.Sprites.Get(ctx, name)
 	if errors.Is(lookupErr, spritesdk.ErrNotFound) {
 		return nil
 	}

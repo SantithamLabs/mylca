@@ -65,12 +65,15 @@ func (f *fakeControlPlane) RoundTrip(req *http.Request) (*http.Response, error) 
 	if got := req.Header.Get("Sprites-Api-Version"); got != "2026-12-01" {
 		f.t.Errorf("Sprites-Api-Version = %q, want 2026-12-01", got)
 	}
-	if got := req.Header.Get("Authorization"); got != "Bearer "+f.expectedToken {
-		f.t.Errorf("Authorization = %q, want scoped token", got)
+	path := strings.TrimPrefix(req.URL.Path, "/v1/sprites/")
+	wantToken := f.expectedToken
+	if req.Method == http.MethodGet && strings.HasPrefix(path, "wk-") {
+		wantToken = "worker-read-token"
+	}
+	if req.Header.Get("Authorization") != "Bearer "+wantToken {
+		return jsonResp(http.StatusForbidden, `{"error":"wrong token for Sprite operation"}`), nil
 	}
 	f.calls = append(f.calls, req.Method+" "+req.URL.Path)
-
-	path := strings.TrimPrefix(req.URL.Path, "/v1/sprites/")
 	if req.Method == http.MethodGet && !strings.Contains(path, "/") {
 		rec, ok := f.sprites[path]
 		if !ok {
@@ -200,6 +203,7 @@ func TestProvisionerForkAndLostResponseRecovery(t *testing.T) {
 
 	prov, err := NewProvisioner(Options{
 		APIToken:              "scoped-sprites-token",
+		WorkerReadToken:       "worker-read-token",
 		Organization:          "my-org",
 		CheckpointID:          "ckpt-actual-v1",
 		ControlPlaneTransport: cp,
@@ -221,7 +225,7 @@ func TestProvisionerForkAndLostResponseRecovery(t *testing.T) {
 	if cp.forkCount != 1 {
 		t.Fatalf("fork count = %d, want 1", cp.forkCount)
 	}
-	if sc.callCount() != 1 || sc.calls[0] != "GET http://wk-12-7-g1.sprite.internal:8001/readyz" {
+	if sc.callCount() != 1 || sc.calls[0] != "GET http://sidecar--wk-12-7-g1.sprite.internal/readyz" {
 		t.Fatalf("sidecar calls = %v", sc.calls)
 	}
 	updated, err := st.TaskByID(ctx, task.ID)
@@ -326,6 +330,7 @@ func TestProvisionerRejectsWrongBackendAndUnexpectedIdentityWithoutContactingSid
 
 			prov, err := NewProvisioner(Options{
 				APIToken:              "scoped-sprites-token",
+				WorkerReadToken:       "worker-read-token",
 				Organization:          "my-org",
 				CheckpointID:          "ckpt-v1",
 				ControlPlaneTransport: cp,
@@ -379,6 +384,7 @@ func TestProvisionerClosureDuringProvisioningAndFailedReadiness(t *testing.T) {
 		sc := &fakeSidecarTransport{t: t}
 		prov, err := NewProvisioner(Options{
 			APIToken:              "scoped-sprites-token",
+			WorkerReadToken:       "worker-read-token",
 			Organization:          "my-org",
 			CheckpointID:          "ckpt-v1",
 			ControlPlaneTransport: cp,
@@ -413,6 +419,7 @@ func TestProvisionerClosureDuringProvisioningAndFailedReadiness(t *testing.T) {
 		sc := &fakeSidecarTransport{t: t, status: http.StatusServiceUnavailable}
 		prov, err := NewProvisioner(Options{
 			APIToken:              "scoped-sprites-token",
+			WorkerReadToken:       "worker-read-token",
 			Organization:          "my-org",
 			CheckpointID:          "ckpt-v1",
 			ControlPlaneTransport: cp,

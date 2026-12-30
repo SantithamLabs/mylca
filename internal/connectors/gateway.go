@@ -89,10 +89,19 @@ func (list *Connections) Resolve(id, provider string) (string, error) {
 		if c.ID != id {
 			continue
 		}
-		if base != "" || c.Provider != provider || (c.Allowed != nil && !*c.Allowed) ||
-			(provider == "github" && c.Type != "" && c.Type != "oauth") ||
-			(provider == "custom_api" && c.Type != "" && c.Type != "api_key") {
-			return "", errors.New("ambiguous or mismatched connector")
+		if base != "" {
+			return "", errors.New("ambiguous connector ID")
+		}
+		if c.Provider != provider {
+			return "", errors.New("connector provider mismatch")
+		}
+		if c.Allowed != nil && !*c.Allowed {
+			return "", errors.New("connector restricted")
+		}
+		// Fly also reports header-authenticated Custom API connectors as oauth.
+		if (provider == "github" && c.Type != "" && c.Type != "oauth") ||
+			(provider == "custom_api" && c.Type != "" && c.Type != "api_key" && c.Type != "oauth") {
+			return "", errors.New("connector type mismatch")
 		}
 		u, err := url.Parse(c.BaseURL)
 		if err != nil || !internalURL(u) || u.Path == "" || u.Path == "/" ||

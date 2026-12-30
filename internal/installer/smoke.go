@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/dkh/mylca/internal/connectors"
+	"github.com/dkh/mylca/internal/sidecar"
 	spritesdk "github.com/superfly/sprites-go/v2"
 )
 
@@ -19,7 +21,7 @@ type deploymentSmoke struct {
 
 func discardOutput(string) {}
 
-const smokeCurl = `curl -q --noproxy '*' --max-time 15 -sS `
+const smokeCurl = `curl -q --noproxy '*' -sS `
 
 func quoteURL(url string) string {
 	return "'" + strings.ReplaceAll(url, "'", `'\''`) + "'"
@@ -28,7 +30,7 @@ func quoteURL(url string) string {
 // Gateway responses may include sensitive fields. Never forward them to progress logs.
 func (s deploymentSmoke) getJSON(sprite, url string, dest any) error {
 	var body strings.Builder
-	err := s.exec(s.ctx, s.client, sprite, smokeCurl+"-f -- "+quoteURL(url), func(line string) {
+	err := s.exec(s.ctx, s.client, sprite, smokeCurl+"--max-time 15 -f -- "+quoteURL(url), func(line string) {
 		body.WriteString(line)
 		body.WriteByte('\n')
 	})
@@ -73,18 +75,18 @@ func (s deploymentSmoke) verifyRoles(cfg ValidatedConfig, a RunArtifacts, worker
 		}
 	}
 	// The invalid owner cannot coincide with either allowed GitHub login.
-	if err := s.expectStatus(worker, git+"_outside_/probe.git/info/refs", "403"); err != nil {
+	if err := s.expectStatus(worker, git+"_outside_/probe.git/info/refs", 403, 15*time.Second); err != nil {
 		return errors.New("Worker Git gateway did not deny an out-of-scope owner")
 	}
-	if err := s.expectStatus(orch, git+cfg.Raw.GitHubOrgLogin+"/probe.git/info/refs", "403"); err != nil {
+	if err := s.expectStatus(orch, git+cfg.Raw.GitHubOrgLogin+"/probe.git/info/refs", 403, 15*time.Second); err != nil {
 		return errors.New("orchestrator Git access was not denied")
 	}
-	if err := s.expectStatus(orch, "http://"+worker+".sprite.internal:8001/readyz", "204"); err != nil {
-		return errors.New("orchestrator cannot reach private Worker sidecar")
+	if err := s.expectStatus(orch, sidecar.BaseURL(worker)+"/readyz", 204, sidecar.DefaultTimeout); err != nil {
+		return fmt.Errorf("orchestrator cannot reach private Worker sidecar: %w", err)
 	}
 	// GET on the POST-only route verifies routing without enqueueing a notification.
-	if err := s.expectStatus(worker, "http://"+orch+".sprite.internal:8081/internal/v1/turns/smoke/notify", "405"); err != nil {
-		return errors.New("Worker cannot reach private orchestrator callback")
+	if err := s.expectStatus(worker, callbackURL(orch)+"/internal/v1/turns/smoke/notify", 405, 15*time.Second); err != nil {
+		return fmt.Errorf("Worker cannot reach private orchestrator callback: %w", err)
 	}
 	if err := s.exec(s.ctx, s.client, worker, workerShell+`test "$(ss -H -ltn 'sport = :8000' | awk '{print $4}')" = 127.0.0.1:8000
 curl -fsS http://127.0.0.1:8000/ready >/dev/null`, discardOutput); err != nil {
@@ -93,11 +95,24 @@ curl -fsS http://127.0.0.1:8000/ready >/dev/null`, discardOutput); err != nil {
 	return nil
 }
 
-func (s deploymentSmoke) expectStatus(sprite, url, want string) error {
-	var status string
-	err := s.exec(s.ctx, s.client, sprite, smokeCurl+"--retry 5 --retry-connrefused -o /dev/null -w '%{http_code}' -- "+quoteURL(url), func(line string) { status = line })
-	if err != nil || status != want {
-		return errors.New("unexpected HTTP response")
+func (s deploymentSmoke) expectStatus(sprite, url string, want int, timeout time.Duration) error {
+	// Report only numeric curl diagnostics, never response bodies or raw exec output.
+	script := fmt.Sprintf("%s--max-time %d --retry 5 --retry-max-time 30 --retry-connrefused -o /dev/null -w '%%{http_code} %%{exitcode}' -- %s", smokeCurl, timeout/time.Second, quoteURL(url))
+	var status, exit int
+	err := s.exec(s.ctx, s.client, sprite, script, func(line string) {
+		var code, result int
+		if _, err := fmt.Sscanf(line, "%d %d", &code, &result); err == nil {
+			status, exit = code, result
+		}
+	})
+	if exit != 0 {
+		return fmt.Errorf("GET %s: curl exit %d", url, exit)
+	}
+	if err != nil || status == 0 {
+		return fmt.Errorf("GET %s: no HTTP response", url)
+	}
+	if status != want {
+		return fmt.Errorf("GET %s: HTTP %d, want %d", url, status, want)
 	}
 	return nil
 }

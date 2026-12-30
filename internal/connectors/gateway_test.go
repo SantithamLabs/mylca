@@ -97,7 +97,7 @@ func TestDiscoverSnapshotAndFailClosed(t *testing.T) {
 			w := httptest.NewRecorder()
 			fmt.Fprint(w, `{"connections":[
 				{"id":"oauth-bot","provider":"github","connection_type":"oauth","allowed":true,"gateway_base_url":"http://sprite.internal/v1/gateway/oauth"},
-				{"id":"git-bot","provider":"custom_api","connection_type":"api_key","allowed":true,"gateway_base_url":"http://sprite.internal/v1/gateway/git"}
+				{"id":"git-bot","provider":"custom_api","connection_type":"oauth","gateway_base_url":"http://sprite.internal/v1/gateway/git"}
 			]}`)
 			return w.Result(), nil
 		})}
@@ -180,7 +180,7 @@ func TestDiscoverSnapshotAndFailClosed(t *testing.T) {
 		}},
 		{"wrong custom_api connection_type", func(*http.Request) (*http.Response, error) {
 			w := httptest.NewRecorder()
-			fmt.Fprint(w, `{"connections":[{"id":"git","provider":"custom_api","connection_type":"oauth","gateway_base_url":"http://sprite.internal/a"}]}`)
+			fmt.Fprint(w, `{"connections":[{"id":"git","provider":"custom_api","connection_type":"network","gateway_base_url":"http://sprite.internal/a"}]}`)
 			return w.Result(), nil
 		}},
 	} {

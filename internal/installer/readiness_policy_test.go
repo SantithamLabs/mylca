@@ -20,8 +20,7 @@ func policyAudit(t *testing.T, serve http.HandlerFunc) *githubAudit {
 	}))
 	t.Cleanup(s.Close)
 	return &githubAudit{
-		ctx: t.Context(), org: "acme", orgID: 42, login: "bot",
-		bot:      &auditClient{ctx: t.Context(), base: s.URL, token: "bot", http: s.Client()},
+		org:      "acme",
 		operator: &auditClient{ctx: t.Context(), base: s.URL, token: "operator", http: s.Client()},
 	}
 }
@@ -61,7 +60,6 @@ func TestOrganizationPolicies(t *testing.T) {
 				"Organization private forking":           tc.fork,
 				"Organization public fork PR approval":   passed,
 				"Organization private fork PR workflows": passed,
-				"Organization webhook":                   notApplicable,
 			}
 			for _, c := range a.checks {
 				if c.Status != want[c.Name] {
@@ -90,7 +88,7 @@ func TestPoliciesWithoutOperator(t *testing.T) {
 	}
 }
 
-func TestRepositoryWorkflowPolicy(t *testing.T) {
+func TestOrganizationWorkflowPolicies(t *testing.T) {
 	for _, tc := range []struct {
 		name, visibility, response, want string
 	}{
@@ -106,7 +104,7 @@ func TestRepositoryWorkflowPolicy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := policyAudit(t, func(w http.ResponseWriter, r *http.Request) {
-				if !strings.HasPrefix(r.URL.Path, "/repos/acme/app/actions/permissions/") {
+				if !strings.HasPrefix(r.URL.Path, "/orgs/acme/actions/permissions/") {
 					t.Errorf("wrong scope: %s", r.URL.Path)
 				}
 				if tc.response == "" {
@@ -114,9 +112,12 @@ func TestRepositoryWorkflowPolicy(t *testing.T) {
 				}
 				io.WriteString(w, tc.response)
 			})
-			a.workflowPolicy("/repos/acme/app", tc.visibility, "acme/app")
-			if len(a.checks) != 1 || a.checks[0].Status != tc.want {
-				t.Errorf("got %v, want %s", a.checks, tc.want)
+			check := a.publicForkApproval
+			if tc.visibility == "private" {
+				check = a.privateForkWorkflows
+			}
+			if got := check("/orgs/acme"); got != tc.want {
+				t.Errorf("got %s, want %s", got, tc.want)
 			}
 		})
 	}

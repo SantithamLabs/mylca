@@ -54,13 +54,14 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 
 	// Stateful mock Sprites 2 control-plane.
 	var mu sync.Mutex
-	// A prior install checkpointed the template, then failed on the orchestrator.
+	// A prior install configured a protected Git Connector name prefix and checkpointed the template.
+	gitPolicy := map[string]any{"sprite_labels": []any{"role=worker"}, "name_prefix": "wk-"}
 	spritesState := map[string]map[string]any{
 		"worker-template": {"id": "sp_worker-template", "name": "worker-template", "backend": "sprites_2", "status": "cold"},
 	}
 	var forkedWorkers []string
 	var deletedWorkers []string
-	failures := []string{"ambiguous", "isolation", "sandbox", "https", "egress", "destroy"}
+	failures := []string{"ambiguous", "isolation", "sidecar", "callback", "sandbox", "https", "egress", "destroy"}
 	currentFailure := func() string {
 		if n := len(forkedWorkers); n > 0 && n <= len(failures) {
 			return failures[n-1]
@@ -109,6 +110,10 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 			}
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/sprites/"):
 			name := strings.TrimPrefix(r.URL.Path, "/v1/sprites/")
+			if strings.HasPrefix(name, "wk-smoke-") && r.Header.Get("Authorization") != "Bearer spr_worker_read_e2e_secret" {
+				http.Error(w, "Worker inspection requires scoped read token", http.StatusForbidden)
+				return
+			}
 			if sp, ok := spritesState[name]; ok {
 				_ = json.NewEncoder(w).Encode(sp)
 			} else {
@@ -163,6 +168,10 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 			_, _ = w.Write([]byte(`{"type":"stopped"}` + "\n"))
 
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/fork"):
+			if r.Header.Get("Authorization") != "Bearer spr_scoped_e2e_secret" {
+				http.Error(w, "fork requires scoped control token", http.StatusForbidden)
+				return
+			}
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			if body["id"] != "v2" {
@@ -170,6 +179,16 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 				return
 			}
 			newName, _ := body["new_sprite_name"].(string)
+			if !strings.HasPrefix(newName, "wk-smoke-") {
+				t.Errorf("unexpected disposable Worker name %q", newName)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if prefix, _ := gitPolicy["name_prefix"].(string); prefix != "" && strings.HasPrefix(newName, prefix) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"error":"this token cannot choose a sprite name covered by a grant or access policy"}`)
+				return
+			}
 			forkedWorkers = append(forkedWorkers, newName)
 			spritesState[newName] = map[string]any{"id": "sp_" + newName, "name": newName, "backend": "sprites_2", "status": "running"}
 			w.Header().Set("Content-Type", "application/x-ndjson")
@@ -179,14 +198,25 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"connections": []map[string]any{
 					{"id": "conn_gh_e2e", "provider": "github"},
+					{"id": "conn_git_e2e", "provider": "custom_api", "access_policy": gitPolicy, "provider_info": map[string]any{"base_api_url": "https://github.com"}},
 				},
 			})
 
-		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/v1/oauth/connections/"):
-			id := strings.TrimPrefix(r.URL.Path, "/v1/oauth/connections/")
-			_ = json.NewEncoder(w).Encode(map[string]any{"connection": map[string]any{"id": id, "provider": "github"}})
+		case r.Method == http.MethodPatch && r.URL.Path == "/v1/oauth/connections/conn_gh_e2e":
+			_ = json.NewEncoder(w).Encode(map[string]any{"connection": map[string]any{"id": "conn_gh_e2e", "provider": "github"}})
 
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/oauth/connections/custom_api":
+		case r.Method == http.MethodPatch && r.URL.Path == "/v1/oauth/connections/conn_git_e2e":
+			var request struct {
+				AccessPolicy map[string]any `json:"access_policy"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.AccessPolicy == nil {
+				http.Error(w, "missing replacement Git policy", http.StatusBadRequest)
+				return
+			}
+			gitPolicy = request.AccessPolicy
+			_ = json.NewEncoder(w).Encode(map[string]any{"connection": map[string]any{"id": "conn_git_e2e", "provider": "custom_api", "access_policy": gitPolicy}})
+
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/oauth/connections/custom_api/conn_git_e2e":
 			_ = json.NewEncoder(w).Encode(map[string]any{"connection": map[string]any{"id": "conn_git_e2e", "provider": "custom_api"}})
 
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/oauth/connections/api_key":
@@ -196,7 +226,18 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"connection": map[string]any{"id": "conn_" + prov, "provider": prov}})
 
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/tokens":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "tok_e2e", "token": "spr_scoped_e2e_secret"})
+			var scope struct {
+				NamePrefix string `json:"name_prefix"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&scope); err != nil {
+				http.Error(w, "invalid token request", http.StatusBadRequest)
+				return
+			}
+			if scope.NamePrefix == "wk-" {
+				_ = json.NewEncoder(w).Encode(map[string]string{"id": "tok_read_e2e", "token": "spr_worker_read_e2e_secret"})
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]string{"id": "tok_e2e", "token": "spr_scoped_e2e_secret"})
+			}
 
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/service-grants":
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
@@ -306,6 +347,9 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 	if bytes.Contains(pfBody, []byte(auditOperator)) || !bytes.Contains(pfBody, []byte(`"name":"Organization base permissions","status":"passed"`)) {
 		t.Fatal("missing privileged preflight check or leaked operator credential")
 	}
+	if bytes.Contains(pfBody, []byte(`"name":"Organization webhook"`)) {
+		t.Fatal("preflight included the post-installation webhook check")
+	}
 	pfResp.Body.Close()
 
 	// 3. Start run -> first verify step fails, disposable Worker MUST still be destroyed.
@@ -396,6 +440,7 @@ func TestInstallerEndToEndFlowAndRetry(t *testing.T) {
 	for _, secret := range []string{
 		"fm2_e2e_flyctl_token",
 		"spr_scoped_e2e_secret",
+		"spr_worker_read_e2e_secret",
 		"gateway-private-field",
 		auditOperator,
 		cfg.GitHubPAT,

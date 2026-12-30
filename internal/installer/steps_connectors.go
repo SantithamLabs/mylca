@@ -149,12 +149,12 @@ func provisionConnectorsStep(githubAPIBaseURL string, httpClient *http.Client) S
 			}
 			rs.Logf("verified classic PAT belongs to %s with scopes: %s", patInfo.Login, strings.Join(patInfo.Scopes, ", "))
 
-			// 4. Create or update Custom API Git Connector restricted to role=worker and prefix wk-.
+			// 4. Use the label inherited from the template. A Connector name
+			// prefix makes Fly reject forks into that prefix with a scoped token.
 			encodedBasic := EncodeGitBasicCredential(cfg.GitHubBotLogin, cfg.GitHubPAT)
 			gitEndpoints := GitHubGitAllowedEndpoints(cfg.GitHubOrgLogin, cfg.GitHubBotLogin)
 			gitPolicy := spritesdk.AccessPolicyParams{
 				SpriteLabels:     spritesdk.Some([]string{"role=worker"}),
-				NamePrefix:       spritesdk.Some("wk-"),
 				AllowedEndpoints: spritesdk.Some(gitEndpoints),
 			}
 
@@ -183,7 +183,7 @@ func provisionConnectorsStep(githubAPIBaseURL string, httpClient *http.Client) S
 					return fmt.Errorf("update Custom API Git Connector %s policy: %w", existingGit.ID, err)
 				}
 				gitConnID = existingGit.ID
-				rs.Logf("updated Custom API Git Connector %s (role=worker, prefix=wk-, endpoints=%v)", gitConnID, gitEndpoints)
+				rs.Logf("updated Custom API Git Connector %s (role=worker, endpoints=%v)", gitConnID, gitEndpoints)
 			} else {
 				created, err := sc.Connectors.CreateCustomAPI(ctx, spritesdk.ConnectorCreateCustomAPIParams{
 					Name:             gitConnectorName,
@@ -198,7 +198,7 @@ func provisionConnectorsStep(githubAPIBaseURL string, httpClient *http.Client) S
 					return fmt.Errorf("create Custom API Git Connector: %w", err)
 				}
 				gitConnID = created.Connection.ID
-				rs.Logf("created Custom API Git Connector %s (role=worker, prefix=wk-, endpoints=%v)", gitConnID, gitEndpoints)
+				rs.Logf("created Custom API Git Connector %s (role=worker, endpoints=%v)", gitConnID, gitEndpoints)
 			}
 			rs.UpdateArtifacts(func(a *RunArtifacts) {
 				a.GitHubGitConnectorID = gitConnID

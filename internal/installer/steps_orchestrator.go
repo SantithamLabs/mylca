@@ -64,10 +64,14 @@ func requiredGrants() []desiredGrant {
 	}
 }
 
-// OrchestratorEnv returns the runtime environment variables for glue-router on
-// the orchestrator Sprite. It excludes GitHub PATs, Git Connector IDs, model
-// provider keys and organization-admin Fly credentials.
-func OrchestratorEnv(cfg ValidatedConfig, apiConnID, checkpointID, scopedSpritesToken string) map[string]string {
+type orchestratorSpriteTokens struct {
+	control    string
+	workerRead string
+}
+
+// orchestratorEnv excludes GitHub PATs, Git Connector IDs, model provider keys
+// and organization-admin Fly credentials.
+func orchestratorEnv(cfg ValidatedConfig, apiConnID, checkpointID string, tokens orchestratorSpriteTokens) map[string]string {
 	r := cfg.Router
 	return map[string]string{
 		"GITHUB_ORG_ID":                 strconv.FormatInt(r.GitHubOrgID, 10),
@@ -80,7 +84,8 @@ func OrchestratorEnv(cfg ValidatedConfig, apiConnID, checkpointID, scopedSprites
 		"ORCHESTRATOR_SPRITE_NAME":      cfg.Raw.OrchestratorSpriteName,
 		"WORKER_TEMPLATE_NAME":          cfg.Raw.WorkerTemplateName,
 		"WORKER_TEMPLATE_CHECKPOINT_ID": checkpointID,
-		"SPRITES_API_TOKEN":             scopedSpritesToken,
+		"SPRITES_API_TOKEN":             tokens.control,
+		"SPRITES_WORKER_READ_TOKEN":     tokens.workerRead,
 		"DEFAULT_MODEL":                 cfg.Catalog.Default,
 		"STATE_DB_PATH":                 orchestratorStateDBPath,
 		"IDLE_TIMEOUT_MS":               strconv.FormatInt(r.IdleTimeoutMS, 10),
@@ -93,6 +98,22 @@ func OrchestratorEnv(cfg ValidatedConfig, apiConnID, checkpointID, scopedSprites
 		"MAX_CI_FIX_ATTEMPTS":           strconv.FormatInt(r.MaxCIFixAttempts, 10),
 		"INACTIVE_WORKER_TTL":           r.InactiveWorkerTTL.String(),
 	}
+}
+
+func mintOrchestratorSpriteToken(ctx context.Context, rs *RunState, sc *spritesdk.Client, envKey string, params spritesdk.TokenCreateParams) (string, error) {
+	params.TTL = spritesdk.Some(scopedSpritesTokenTTLSec)
+	token, err := sc.Tokens.Create(ctx, params)
+	if err != nil {
+		return "", fmt.Errorf("mint scoped %s: %w", envKey, err)
+	}
+	if token.Token == "" {
+		return "", fmt.Errorf("mint scoped %s: Sprites returned an empty token", envKey)
+	}
+	if rs.Redactor != nil {
+		rs.Redactor.Add(token.Token)
+	}
+	rs.Logf("minted scoped %s (id=%s, expires_at=%v)", envKey, token.ID, token.ExpiresAt)
+	return token.Token, nil
 }
 
 func probeBilling(ctx context.Context, rs *RunState) error {
@@ -206,27 +227,38 @@ func provisionOrchestratorStep(execFn SpriteExecFunc) StepSpec {
 				return fmt.Errorf("verify glue-router: %w", err)
 			}
 
-			// 2. Mint short-lived scoped SPRITES_API_TOKEN (read, fork, create in template/Worker namespace).
-			scopedToken := rs.ScopedSpritesToken()
-			if scopedToken == "" {
-				tokResp, tErr := sc.Tokens.Create(ctx, spritesdk.TokenCreateParams{
-					Description: spritesdk.Some("mylca orchestrator scoped fork/read/create token"),
-					TTL:         spritesdk.Some(scopedSpritesTokenTTLSec),
+			// 2. Forking requires create on "*" and fork on the existing source.
+			// Keep dynamic Worker reads on a separate prefix-restricted token so
+			// the control token doesn't also gain read access across the org.
+			tokens := rs.orchestratorSpriteTokens()
+			if tokens.control == "" {
+				tokens.control, err = mintOrchestratorSpriteToken(ctx, rs, sc, "SPRITES_API_TOKEN", spritesdk.TokenCreateParams{
+					Description: spritesdk.Some("mylca orchestrator template fork token"),
 					Sprites: spritesdk.Some(spritesdk.TokenSprites{
-						tmplName: {spritesdk.TokenActionRead, spritesdk.TokenAction("fork")},
-						"wk-*":   {spritesdk.TokenActionRead, spritesdk.TokenAction("create")},
+						orchName: {spritesdk.TokenActionRead},
+						tmplName: {spritesdk.TokenActionRead, spritesdk.TokenActionFork},
+						"*":      {spritesdk.TokenActionCreate},
 					}),
 				})
-				if tErr != nil {
-					return fmt.Errorf("mint scoped SPRITES_API_TOKEN: %w", tErr)
+				if err != nil {
+					return err
 				}
-				scopedToken = tokResp.Token
-				rs.SetScopedSpritesToken(scopedToken)
-				rs.Logf("minted short-lived scoped SPRITES_API_TOKEN (id=%s, ttl=30d, actions=read/fork/create)", tokResp.ID)
+				rs.setOrchestratorSpriteTokens(tokens)
+			}
+			if tokens.workerRead == "" {
+				tokens.workerRead, err = mintOrchestratorSpriteToken(ctx, rs, sc, "SPRITES_WORKER_READ_TOKEN", spritesdk.TokenCreateParams{
+					Description: spritesdk.Some("mylca orchestrator Worker inspection token"),
+					NamePrefix:  spritesdk.Some("wk-"),
+					Sprites:     spritesdk.Some(spritesdk.TokenSprites{"*": {spritesdk.TokenActionRead}}),
+				})
+				if err != nil {
+					return err
+				}
+				rs.setOrchestratorSpriteTokens(tokens)
 			}
 
 			// 3. Configure public webhook (:8080) and private callback (:8081) services.
-			orchEnv := OrchestratorEnv(cfg, artifacts.GitHubAPIConnectorID, artifacts.CheckpointID, scopedToken)
+			orchEnv := orchestratorEnv(cfg, artifacts.GitHubAPIConnectorID, artifacts.CheckpointID, tokens)
 
 			webhookStream, err := sc.Sprites.Services.Set(ctx, orchName, "webhook", spritesdk.ServiceDefinitionParams{
 				Description:  spritesdk.Some("Public GitHub webhook receiver for glue-router (:8080)"),
@@ -314,12 +346,16 @@ func provisionOrchestratorStep(execFn SpriteExecFunc) StepSpec {
 				return err
 			}
 			sweepPath := config.DefaultSweepConfigPath
+			stagedSweepPath := sweepPath + ".new"
 			if _, err := sc.Sprites.Files.Write(ctx, orchName, spritesdk.FileWriteParams{
-				Path: sweepPath + ".new", Mode: spritesdk.Some("0600"),
+				Path: stagedSweepPath, Mode: spritesdk.Some("0600"),
 			}, bytes.NewReader(data)); err != nil {
 				return errors.New("upload private sweeper configuration")
 			}
-			if err := execFn(ctx, sc, orchName, "mv -f "+sweepPath+".new "+sweepPath, logLine); err != nil {
+			// The Files API writes as root, but cron exec runs as the Sprite user.
+			installSweep := `sudo -n chown "$(id -u):$(id -g)" -- ` + stagedSweepPath +
+				" && mv -f -- " + stagedSweepPath + " " + sweepPath
+			if err := execFn(ctx, sc, orchName, installSweep, logLine); err != nil {
 				return fmt.Errorf("install private sweeper configuration: %w", err)
 			}
 

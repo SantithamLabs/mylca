@@ -103,6 +103,7 @@ func buildScheduler(state *store.Store, cfg config.Config, logger *log.Logger) *
 	if cfg.SpritesAPIToken != "" && cfg.WorkerTemplateCheckpointID != "" {
 		if p, err := sprites.NewProvisioner(sprites.Options{
 			APIToken:         cfg.SpritesAPIToken,
+			WorkerReadToken:  cfg.SpritesWorkerReadToken,
 			Organization:     cfg.FlyOrg,
 			OrchestratorName: cfg.OrchestratorSpriteName,
 			TemplateName:     cfg.WorkerTemplateName,

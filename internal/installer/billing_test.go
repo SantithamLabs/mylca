@@ -24,7 +24,7 @@ func TestBillingConfiguration(t *testing.T) {
 	if len(errs) != 0 {
 		t.Fatal(errs)
 	}
-	env := OrchestratorEnv(cfg, "api", "v1", "scoped")
+	env := orchestratorEnv(cfg, "api", "v1", orchestratorSpriteTokens{})
 	if env["FLY_BILLING_URL"] != in.FlyBillingURL || env["FLY_BILLING_TOKEN"] != in.FlyBillingToken {
 		t.Fatal("missing orchestrator billing credentials")
 	}

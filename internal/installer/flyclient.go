@@ -141,6 +141,19 @@ func (c *FlyClient) Sprites() *spritesdk.Client {
 	return c.sprites
 }
 
+// scopedSprites uses the deployment credential without the installer
+// transport's organization-token fallback.
+func (c *FlyClient) scopedSprites(token string) *spritesdk.Client {
+	hc := *c.httpClient
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return spritesdk.NewClient(
+		spritesdk.WithBaseURL(c.spritesBaseURL),
+		spritesdk.WithToken(token),
+		spritesdk.WithHTTPClient(&hc),
+		spritesdk.WithMaxRetries(0),
+	)
+}
+
 // SpritesForOrg returns a sprites-go/v2 SDK client scoped to a specific Fly
 // organization slug via the Fly-Organization header.
 func (c *FlyClient) SpritesForOrg(orgSlug string) *spritesdk.Client {
@@ -383,11 +396,12 @@ func defaultMintSpritesToken(flyToken string) func(ctx context.Context, orgSlug 
 				return "", fmt.Errorf("flyctl not found in PATH: %w", err)
 			}
 		}
+		// flyctl's --expiry narrows the token and disables child minting.
+		// Only the scoped runtime tokens get a TTL; the parent stays local.
 		cmd := exec.CommandContext(ctx, bin,
 			"tokens", "create", "sprites",
 			"--org", orgSlug,
 			"--name", "mylca-installer",
-			"--expiry", "1h",
 		)
 		env := make([]string, 0, len(os.Environ())+1)
 		for _, kv := range os.Environ() {

@@ -213,7 +213,7 @@ func TestDispatchDroppedResponseRestartPreservesDeadlineAndReleasesLease(t *test
 	if req1.TurnID != turnID || req2.TurnID != turnID ||
 		!req1.DeadlineAt.Equal(wantDeadline) || !req2.DeadlineAt.Equal(wantDeadline) ||
 		req1.Event.ForkRepoID != 44 || req2.Event.ForkRepoID != 44 ||
-		req2.Model != "configured" || tr.hosts[1] != "wk-12-7-g1.sprite.internal:8001" {
+		req2.Model != "configured" || tr.hosts[1] != "sidecar--wk-12-7-g1.sprite.internal" {
 		t.Fatalf("dispatches mismatch:\nreq1=%+v\nreq2=%+v\nhosts=%v", req1, req2, tr.hosts)
 	}
 }

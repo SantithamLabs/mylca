@@ -25,10 +25,8 @@ func readyGitHub(t *testing.T) *httptest.Server {
 				io.WriteString(w, `{"login":"mylca-bot"}`)
 			case "/orgs/acme":
 				io.WriteString(w, `{"login":"acme","id":12345678}`)
-			case "/user/repos":
-				io.WriteString(w, `[]`)
 			default:
-				t.Errorf("bot used for privileged endpoint: %s", r.URL.Path)
+				t.Errorf("unexpected bot request: %s", r.URL.Path)
 			}
 		case "Bearer " + auditOperator:
 			switch r.URL.Path {
@@ -122,8 +120,8 @@ func TestReadinessRejectsPartialSSOResults(t *testing.T) {
 		io.WriteString(w, `[]`)
 	}))
 	defer gh.Close()
-	client := newAuditClient(t.Context(), gh.Client(), gh.URL, "bot")
-	if _, complete := auditPages[auditRepository](client, "/user/repos"); complete {
+	client := newAuditClient(t.Context(), gh.Client(), gh.URL, "operator")
+	if _, complete := auditPages[organizationHook](client, "/orgs/acme/hooks"); complete {
 		t.Error("partial SSO response was accepted as a complete list")
 	}
 }

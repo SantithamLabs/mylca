@@ -14,7 +14,7 @@ func TestDestroyWorkerUsesGrantAndConfirmsAbsence(t *testing.T) {
 	cp := newFakeControlPlane(t)
 	cp.sprites[name] = fakeSpriteRecord{Name: name}
 	p, err := NewProvisioner(Options{
-		APIToken: cp.expectedToken, CheckpointID: "ckpt", ControlPlaneTransport: cp,
+		APIToken: cp.expectedToken, WorkerReadToken: "worker-read-token", CheckpointID: "ckpt", ControlPlaneTransport: cp,
 		Sidecar: sidecar.NewClient(nil, sidecar.DefaultTimeout),
 	})
 	if err != nil {

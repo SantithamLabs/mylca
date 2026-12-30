@@ -10,10 +10,9 @@ import (
 )
 
 const (
-	passed        = "passed"
-	failed        = "failed"
-	unverifiable  = "unverifiable"
-	notApplicable = "not applicable"
+	passed       = "passed"
+	failed       = "failed"
+	unverifiable = "unverifiable"
 )
 
 type ReadinessCheck struct {
@@ -28,12 +27,9 @@ type readinessReport struct {
 }
 
 type githubAudit struct {
-	ctx        context.Context
-	bot        *auditClient
-	operator   *auditClient
-	org, login string
-	orgID      int64
-	checks     []ReadinessCheck
+	operator *auditClient
+	org      string
+	checks   []ReadinessCheck
 }
 
 func (a *githubAudit) add(name, status, guidance string) {
@@ -50,10 +46,8 @@ func (s *Server) githubReadiness(ctx context.Context, cfg ValidatedConfig, opera
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	operator = strings.TrimSpace(operator)
-	a := githubAudit{
-		ctx: ctx, org: cfg.Raw.GitHubOrgLogin, orgID: cfg.Router.GitHubOrgID, login: cfg.Router.GitHubBotLogin,
-		bot: newAuditClient(ctx, s.githubHTTP, s.githubBase, cfg.Raw.GitHubPAT),
-	}
+	a := githubAudit{org: cfg.Raw.GitHubOrgLogin}
+	bot := newAuditClient(ctx, s.githubHTTP, s.githubBase, cfg.Raw.GitHubPAT)
 	if operator != "" {
 		for _, secret := range cfg.Secrets() {
 			if operator == secret {
@@ -64,7 +58,7 @@ func (s *Server) githubReadiness(ctx context.Context, cfg ValidatedConfig, opera
 		a.operator = newAuditClient(ctx, s.githubHTTP, s.githubBase, operator)
 	}
 	// Identity is mandatory: a typo here would provision policies for the wrong namespace.
-	_, patErr := a.bot.verifyPAT(a.login)
+	_, patErr := bot.verifyPAT(cfg.Router.GitHubBotLogin)
 	if patErr != nil {
 		status := failed
 		guidance := patErr.Error()
@@ -76,12 +70,12 @@ func (s *Server) githubReadiness(ctx context.Context, cfg ValidatedConfig, opera
 		return readinessReport{Checks: a.checks, Blocked: true}
 	}
 	a.add("Bot identity and classic PAT", passed, "The bot login matches and the only scopes are repo and workflow.")
-	org, status := a.bot.organization(a.org)
+	org, status := bot.organization(a.org)
 	if status != http.StatusOK {
 		a.add("Organization identity", unverifiable, "Cannot install until the bot can read the organization. Check the login, SSO authorization and GitHub availability.")
 		return readinessReport{Checks: a.checks, Blocked: true}
 	}
-	if org.ID != a.orgID || org.Login != a.org {
+	if org.ID != cfg.Router.GitHubOrgID || org.Login != a.org {
 		a.add("Organization identity", failed, "Use the canonical organization login (including case) and its matching numeric ID.")
 		return readinessReport{Checks: a.checks, Blocked: true}
 	}
@@ -90,8 +84,7 @@ func (s *Server) githubReadiness(ctx context.Context, cfg ValidatedConfig, opera
 		a.add("Operator access", unverifiable, "No operator token supplied. Check privileged settings manually or rerun with separate read-only access.")
 	}
 	a.policies(webhook)
-	a.repositories()
-	if a.bot.limited || (a.operator != nil && a.operator.limited) || ctx.Err() != nil {
+	if bot.limited || (a.operator != nil && a.operator.limited) || ctx.Err() != nil {
 		a.add("Audit coverage", unverifiable, "GitHub rate limit or audit timeout reached. Retry later to check remaining settings.")
 	}
 	report := readinessReport{Checks: a.checks}

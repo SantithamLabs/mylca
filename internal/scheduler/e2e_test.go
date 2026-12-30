@@ -166,6 +166,7 @@ func (h *e2eHarness) NewScheduler(mutateCfg func(*config.Config)) *Scheduler {
 	sc := sidecar.NewClient(h.sidecarFake, 5*time.Second)
 	prov, err := sprites.NewProvisioner(sprites.Options{
 		APIToken:              "scoped-sprites-token",
+		WorkerReadToken:       "worker-read-token",
 		Organization:          cfg.FlyOrg,
 		CheckpointID:          "ckpt-v1",
 		ControlPlaneTransport: h.spritesFake,
@@ -331,7 +332,7 @@ func (f *e2eSpritesFake) forkCount() int {
 	return len(f.forkCalls)
 }
 
-// e2eSidecarFake emulates Worker sidecars over .sprite.internal:8001.
+// e2eSidecarFake emulates the private sidecar HTTP service.
 type e2eSidecarFake struct {
 	t      *testing.T
 	record func(string)
@@ -374,7 +375,7 @@ func (s *e2eSidecarFake) RoundTrip(req *http.Request) (*http.Response, error) {
 		s.t.Errorf("credentials sent to sidecar")
 	}
 	s.sidecarRequestCnt++
-	sprite := strings.TrimSuffix(req.URL.Host, ".sprite.internal:8001")
+	sprite := strings.TrimSuffix(strings.TrimPrefix(req.URL.Host, "sidecar--"), ".sprite.internal")
 
 	switch {
 	case req.Method == http.MethodGet && req.URL.Path == "/readyz":

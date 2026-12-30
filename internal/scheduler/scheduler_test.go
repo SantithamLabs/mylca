@@ -41,10 +41,6 @@ func assignment(id string, number int) github.Event {
 	}
 }
 
-func member() *github.User {
-	return &github.User{Login: "maintainer", ID: 123, Type: "User"}
-}
-
 func record(t *testing.T, s *Scheduler, event github.Event) {
 	t.Helper()
 	if ok, err := s.state.RecordDelivery(t.Context(), event, time.Now()); !ok || err != nil {

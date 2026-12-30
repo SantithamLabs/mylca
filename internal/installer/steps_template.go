@@ -45,6 +45,10 @@ func defaultSpriteExec(ctx context.Context, sc *spritesdk.Client, spriteName, sc
 	return err
 }
 
+func callbackURL(orchestrator string) string {
+	return "http://callback--" + orchestrator + ".sprite.internal"
+}
+
 // WorkerTemplateEnv returns the non-secret environment variables configured for
 // the Worker template's private sidecar service.
 func WorkerTemplateEnv(cfg ValidatedConfig, apiConnID, gitConnID string) map[string]string {
@@ -58,7 +62,7 @@ func WorkerTemplateEnv(cfg ValidatedConfig, apiConnID, gitConnID string) map[str
 		"MYLCA_MODELS":            "/etc/mylca/models.yaml",
 		"MYLCA_PROMPTS":           "/etc/mylca/prompts",
 		"MYLCA_AGENT_SERVER":      "/opt/mylca/agent/bin/agent-server",
-		"CALLBACK_URL":            "http://" + cfg.Raw.OrchestratorSpriteName + ".sprite.internal:8081",
+		"CALLBACK_URL":            callbackURL(cfg.Raw.OrchestratorSpriteName),
 		"PATH":                    workerPath,
 		"NIX_REMOTE":              "daemon",
 		"SSL_CERT_FILE":           "/etc/ssl/certs/ca-certificates.crt",
@@ -129,11 +133,19 @@ devenv shell -- bash -ec 'git --version; jq --version; make --version'
 const templateAuditScript = `set -euo pipefail
 echo "running pre-checkpoint secret and workspace audit..."
 curl --retry 60 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8000/ready >/dev/null
-if [ -d /workspace/project ] && [ -n "$(ls -A /workspace/project 2>/dev/null || true)" ]; then
-  echo "AUDIT FAILED: /workspace/project is not empty" >&2
+# The sidecar claims the checkout on first dispatch; an unowned directory
+# (even an empty one left by bootstrap) blocks that claim.
+if [ -e /workspace/.project-turn ] || [ -L /workspace/.project-turn ]; then
+  echo "AUDIT FAILED: template has a checkout owner" >&2
   exit 1
 fi
-for secret_var in GITHUB_TOKEN GH_TOKEN GITHUB_PAT FLY_API_TOKEN SPRITES_API_TOKEN OPENAI_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY OR_API_KEY; do
+if [ -e /workspace/project ] || [ -L /workspace/project ]; then
+  rmdir -- /workspace/project || {
+    echo "AUDIT FAILED: /workspace/project is not an empty directory" >&2
+    exit 1
+  }
+fi
+for secret_var in GITHUB_TOKEN GH_TOKEN GITHUB_PAT FLY_API_TOKEN SPRITES_API_TOKEN SPRITES_WORKER_READ_TOKEN OPENAI_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY OR_API_KEY; do
   if [ -n "${!secret_var:-}" ]; then
     echo "AUDIT FAILED: secret environment variable $secret_var is set" >&2
     exit 1

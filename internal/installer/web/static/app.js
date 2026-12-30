@@ -425,6 +425,7 @@
     configForm.addEventListener("input", () => { btnStartInstall.disabled = true; });
     configForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      window.scrollTo(0, 0);
       renderFieldErrors({});
       const submit = document.getElementById("btn-run-preflight");
       submit.disabled = true;
@@ -567,6 +568,7 @@
 
   if (btnStartInstall) {
     btnStartInstall.addEventListener("click", async () => {
+      window.scrollTo(0, 0);
       btnStartInstall.disabled = true;
       showBanner("preflight-banner", "Rechecking GitHub readiness…", "warning");
       try {

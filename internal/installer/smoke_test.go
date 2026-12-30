@@ -16,7 +16,7 @@ func simulateSmoke(sprite, script, failure string, emit func(string)) error {
 	case strings.Contains(script, "/gateway/list"):
 		entries := []string{`{"id":"conn_gh_e2e","provider":"github","gateway_base_url":"http://sprite.internal/v1/gateway/api","token":"gateway-private-field"}`}
 		if !orch || failure == "isolation" {
-			entries = append(entries, `{"id":"conn_git_e2e","provider":"custom_api","gateway_base_url":"http://sprite.internal/v1/gateway/git"}`)
+			entries = append(entries, `{"id":"conn_git_e2e","provider":"custom_api","connection_type":"oauth","gateway_base_url":"http://sprite.internal/v1/gateway/git"}`)
 		}
 		if !orch {
 			entries = append(entries, `{"id":"gem","provider":"gemini","gateway_base_url":"http://sprite.internal/gem"}`)
@@ -36,14 +36,22 @@ func simulateSmoke(sprite, script, failure string, emit func(string)) error {
 		}
 	case strings.Contains(script, "/gateway/git/"):
 		if failure == "paths" && !orch || failure == "grant" && orch {
-			emit("200")
+			emit("200 0")
 		} else {
-			emit("403")
+			emit("403 0")
 		}
-	case orch && strings.Contains(script, ".sprite.internal:8001/readyz") && failure != "sidecar":
-		emit("204")
-	case !orch && strings.Contains(script, "orchestrator.sprite.internal:8081/internal/v1/turns/smoke/notify") && failure != "callback":
-		emit("405")
+	case orch && strings.Contains(script, "http://sidecar--wk-smoke-") && strings.Contains(script, ".sprite.internal/readyz"):
+		if failure == "sidecar" {
+			emit("000 6")
+			return errors.New("gateway-private-field")
+		}
+		emit("204 0")
+	case !orch && strings.Contains(script, "http://callback--orchestrator.sprite.internal/internal/v1/turns/smoke/notify"):
+		if failure == "callback" {
+			emit("403 0")
+		} else {
+			emit("405 0")
+		}
 	case !orch && strings.Contains(script, "127.0.0.1:8000") && failure != "loopback":
 		return nil
 	case !orch && strings.Contains(script, "nix build"):
@@ -65,7 +73,7 @@ func TestSmokeRoleFailures(t *testing.T) {
 	for failure, want := range map[string]string{
 		"ambiguous": "ambiguous", "missing": "unavailable", "identity": "GITHUB_BOT_LOGIN",
 		"isolation": "unexpectedly", "paths": "out-of-scope", "grant": "not denied",
-		"callback": "callback", "sidecar": "sidecar", "loopback": "127.0.0.1",
+		"callback": "HTTP 403, want 405", "sidecar": "http://sidecar--wk-smoke-test.sprite.internal/readyz: curl exit 6", "loopback": "127.0.0.1",
 	} {
 		s := deploymentSmoke{ctx: t.Context(), exec: func(_ context.Context, _ *spritesdk.Client, sprite, script string, emit func(string)) error {
 			return simulateSmoke(sprite, script, failure, emit)

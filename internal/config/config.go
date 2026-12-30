@@ -19,7 +19,7 @@ const (
 	DefaultLeaseTTL             = 10 * time.Minute
 	DefaultLeaseRenewEvery      = 3 * time.Minute
 	DefaultWorkspaceDir         = "/workspace"
-	DefaultCallbackURL          = "http://orchestrator.sprite.internal:8081"
+	DefaultCallbackURL          = "http://callback--orchestrator.sprite.internal"
 	DefaultSweepConfigPath      = "/var/lib/orchestrator/sweep.json"
 )
 
@@ -36,6 +36,7 @@ type Config struct {
 	FlyBillingToken string
 
 	SpritesAPIToken            string
+	SpritesWorkerReadToken     string
 	OrchestratorSpriteName     string
 	WorkerTemplateName         string
 	WorkerTemplateCheckpointID string
@@ -231,6 +232,8 @@ func loadRouter(lookupEnv func(string) (string, bool), requireWebhookSecret bool
 	}
 	spritesToken, _ := lookupEnv("SPRITES_API_TOKEN")
 	cfg.SpritesAPIToken = strings.TrimSpace(spritesToken)
+	workerReadToken, _ := lookupEnv("SPRITES_WORKER_READ_TOKEN")
+	cfg.SpritesWorkerReadToken = strings.TrimSpace(workerReadToken)
 	orchSprite, _ := lookupEnv("ORCHESTRATOR_SPRITE_NAME")
 	cfg.OrchestratorSpriteName = strings.TrimSpace(orchSprite)
 	tmplSprite, _ := lookupEnv("WORKER_TEMPLATE_NAME")

@@ -183,7 +183,7 @@ type RunState struct {
 	stepID    string
 
 	// Internal runtime-only credentials (never serialized to RunArtifacts or logs).
-	scopedSpritesToken string
+	spriteTokens orchestratorSpriteTokens
 }
 
 // Logf emits a redacted info log line for the currently executing step.
@@ -243,22 +243,16 @@ func (rs *RunState) Artifacts() RunArtifacts {
 	return cp
 }
 
-// SetScopedSpritesToken stores the short-lived orchestrator Sprites token in
-// memory only (and registers it with the redactor).
-func (rs *RunState) SetScopedSpritesToken(token string) {
+func (rs *RunState) setOrchestratorSpriteTokens(tokens orchestratorSpriteTokens) {
 	rs.mu.Lock()
-	rs.scopedSpritesToken = token
+	rs.spriteTokens = tokens
 	rs.mu.Unlock()
-	if rs.Redactor != nil {
-		rs.Redactor.Add(token)
-	}
 }
 
-// ScopedSpritesToken retrieves the in-memory scoped Sprites token.
-func (rs *RunState) ScopedSpritesToken() string {
+func (rs *RunState) orchestratorSpriteTokens() orchestratorSpriteTokens {
 	rs.mu.RLock()
 	defer rs.mu.RUnlock()
-	return rs.scopedSpritesToken
+	return rs.spriteTokens
 }
 
 type managedRun struct {

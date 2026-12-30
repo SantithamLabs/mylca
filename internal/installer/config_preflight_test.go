@@ -61,6 +61,17 @@ func TestValidateInstallConfigDefaultsAndErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("orchestrator must fit the callback service DNS label", func(t *testing.T) {
+		in := sampleValidInstallConfig()
+		for name, valid := range map[string]bool{strings.Repeat("a", 53): true, strings.Repeat("a", 54): false, "router--other": false} {
+			in.OrchestratorSpriteName = name
+			_, errs := ValidateInstallConfig(in)
+			if (errs["orchestrator_sprite_name"] == "") != valid {
+				t.Errorf("orchestrator %q: %v", name, errs)
+			}
+		}
+	})
+
 	t.Run("rejects identical orchestrator and template names", func(t *testing.T) {
 		in := sampleValidInstallConfig()
 		in.OrchestratorSpriteName = "same-name"

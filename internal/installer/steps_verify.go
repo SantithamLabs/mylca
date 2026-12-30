@@ -42,6 +42,8 @@ func verifyDeploymentStep(httpClient *http.Client, execFn SpriteExecFunc) StepSp
 			cfg := rs.Config
 			artifacts := rs.Artifacts()
 			sc := rs.Fly.SpritesForOrg(cfg.Raw.FlyOrg)
+			tokens := rs.orchestratorSpriteTokens()
+			control := rs.Fly.scopedSprites(tokens.control)
 
 			var checks []string
 			recordCheck := func(msg string) {
@@ -51,14 +53,14 @@ func verifyDeploymentStep(httpClient *http.Client, execFn SpriteExecFunc) StepSp
 
 			// 1. Verify orchestrator and worker-template run on sprites_2, auto_idle is configured,
 			// and worker-template is stopped.
-			orch, err := sc.Sprites.Get(ctx, cfg.Raw.OrchestratorSpriteName)
+			orch, err := control.Sprites.Get(ctx, cfg.Raw.OrchestratorSpriteName)
 			if err != nil {
 				return fmt.Errorf("inspect orchestrator %s: %w", cfg.Raw.OrchestratorSpriteName, err)
 			}
 			if orch.Backend != spritesdk.SpriteBackendSprites2 {
 				return fmt.Errorf("orchestrator %s backend = %q, want sprites_2", orch.Name, orch.Backend)
 			}
-			tmpl, err := sc.Sprites.Get(ctx, cfg.Raw.WorkerTemplateName)
+			tmpl, err := control.Sprites.Get(ctx, cfg.Raw.WorkerTemplateName)
 			if err != nil {
 				return fmt.Errorf("inspect worker template %s: %w", cfg.Raw.WorkerTemplateName, err)
 			}
@@ -111,7 +113,14 @@ func verifyDeploymentStep(httpClient *http.Client, execFn SpriteExecFunc) StepSp
 
 			// 3. Fork a disposable Worker from the recorded checkpoint ID and ALWAYS clean it up.
 			disposableName := "wk-smoke-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
-			forkStream, err := sc.Sprites.Fork(ctx, cfg.Raw.WorkerTemplateName, spritesdk.SpriteForkParams{
+			workerReader := rs.Fly.scopedSprites(tokens.workerRead)
+			if _, err := workerReader.Sprites.Get(ctx, disposableName); !errors.Is(err, spritesdk.ErrNotFound) {
+				if err == nil {
+					return fmt.Errorf("disposable Worker name %s is already in use", disposableName)
+				}
+				return fmt.Errorf("inspect reserved disposable Worker %s: %w", disposableName, err)
+			}
+			forkStream, err := control.Sprites.Fork(ctx, cfg.Raw.WorkerTemplateName, spritesdk.SpriteForkParams{
 				ID:            artifacts.CheckpointID,
 				NewSpriteName: spritesdk.Some(disposableName),
 			})
@@ -138,7 +147,7 @@ func verifyDeploymentStep(httpClient *http.Client, execFn SpriteExecFunc) StepSp
 				return fmt.Errorf("stream fork for disposable Worker %s: %w", disposableName, err)
 			}
 			rs.Logf("forked disposable Worker %s from checkpoint %s", disposableName, artifacts.CheckpointID)
-			worker, err := sc.Sprites.Get(ctx, disposableName)
+			worker, err := workerReader.Sprites.Get(ctx, disposableName)
 			if err != nil {
 				return fmt.Errorf("inspect disposable Worker %s: %w", disposableName, err)
 			}

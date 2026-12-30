@@ -135,7 +135,7 @@ func TestResultCommitDuplicateCallbacksCrashBeforeDeleteAndPending(t *testing.T)
 	tr := &fakeResultTransport{
 		t: t,
 		getHandler: func(host, tid string) (int, string, error) {
-			if host != sprite+".sprite.internal:8001" || tid != turnID {
+			if host != "sidecar--"+sprite+".sprite.internal" || tid != turnID {
 				t.Errorf("unexpected GET %s %s", host, tid)
 			}
 			if resultStatus == http.StatusAccepted {

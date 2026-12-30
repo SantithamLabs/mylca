@@ -36,6 +36,7 @@ var (
 type Options struct {
 	APIBaseURL            string
 	APIToken              string
+	WorkerReadToken       string
 	Organization          string
 	OrchestratorName      string
 	TemplateName          string
@@ -51,6 +52,7 @@ type Options struct {
 // and records activation in SQLite.
 type Provisioner struct {
 	client           *spritesdk.Client
+	workerReader     *spritesdk.Client
 	organization     string
 	orchestratorName string
 	templateName     string
@@ -79,6 +81,10 @@ func NewProvisioner(opts Options) (*Provisioner, error) {
 	token := strings.TrimSpace(opts.APIToken)
 	if token == "" {
 		return nil, errors.New("SPRITES_API_TOKEN is required for provisioning")
+	}
+	workerReadToken := strings.TrimSpace(opts.WorkerReadToken)
+	if workerReadToken == "" {
+		return nil, errors.New("SPRITES_WORKER_READ_TOKEN is required for provisioning")
 	}
 	checkpointID := strings.TrimSpace(opts.CheckpointID)
 	if checkpointID == "" {
@@ -118,15 +124,18 @@ func NewProvisioner(opts Options) (*Provisioner, error) {
 		},
 	}
 
-	client := spritesdk.NewClient(
-		spritesdk.WithBaseURL(baseURL),
-		spritesdk.WithToken(token),
-		spritesdk.WithHTTPClient(httpClient),
-		spritesdk.WithMaxRetries(0),
-	)
+	newClient := func(token string) *spritesdk.Client {
+		return spritesdk.NewClient(
+			spritesdk.WithBaseURL(baseURL),
+			spritesdk.WithToken(token),
+			spritesdk.WithHTTPClient(httpClient),
+			spritesdk.WithMaxRetries(0),
+		)
+	}
 
 	return &Provisioner{
-		client:           client,
+		client:           newClient(token),
+		workerReader:     newClient(workerReadToken),
 		organization:     strings.TrimSpace(opts.Organization),
 		orchestratorName: orchName,
 		templateName:     tmplName,
@@ -183,7 +192,11 @@ func (p *Provisioner) EnsureReady(ctx context.Context, st *store.Store, res stor
 
 	// 2. If reusing an ACTIVE Worker, verify its backend, identity and role before returning.
 	if !res.NeedsFork {
-		if err := p.verifySprite(ctx, res.SpriteName, roleWorkerLabel); err != nil {
+		worker, err := p.workerReader.Sprites.Get(ctx, res.SpriteName)
+		if err == nil {
+			err = p.validateSpriteResponse(worker, res.SpriteName, roleWorkerLabel)
+		}
+		if err != nil {
 			return fmt.Errorf("verify active worker sprite: %w", err)
 		}
 		return nil
@@ -196,7 +209,7 @@ func (p *Provisioner) EnsureReady(ctx context.Context, st *store.Store, res stor
 
 	// 4. Inspect reserved Worker identity BEFORE calling Fork so retries after
 	//    a lost or ambiguous fork response never create a second/unrelated Sprite.
-	worker, err := p.client.Sprites.Get(ctx, res.SpriteName)
+	worker, err := p.workerReader.Sprites.Get(ctx, res.SpriteName)
 	if errors.Is(err, spritesdk.ErrNotFound) {
 		// Recheck SQLite before issuing external Fork (catches PR closure during verification).
 		if err := p.checkStillProvisioning(ctx, st, res); err != nil {
@@ -204,7 +217,7 @@ func (p *Provisioner) EnsureReady(ctx context.Context, st *store.Store, res stor
 		}
 		forkErr := p.forkReserved(ctx, res.SpriteName)
 		// Inspect the reserved identity even when Fork returned an ambiguous/lost error.
-		worker, err = p.client.Sprites.Get(ctx, res.SpriteName)
+		worker, err = p.workerReader.Sprites.Get(ctx, res.SpriteName)
 		if err != nil {
 			if forkErr != nil {
 				return fmt.Errorf("fork worker %q: %w", res.SpriteName, forkErr)

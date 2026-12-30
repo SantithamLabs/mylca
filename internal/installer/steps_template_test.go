@@ -3,10 +3,11 @@ package installer
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -60,7 +61,11 @@ func TestWorkerTemplateEnvContainsNoSecrets(t *testing.T) {
 	if len(errs) != 0 {
 		t.Fatalf("ValidateInstallConfig: %v", errs)
 	}
+	cfg.Raw.OrchestratorSpriteName = "my-router"
 	env := WorkerTemplateEnv(cfg, "conn_api", "conn_git")
+	if env["CALLBACK_URL"] != "http://callback--my-router.sprite.internal" {
+		t.Fatalf("incorrect private callback address: %s", env["CALLBACK_URL"])
+	}
 	if env["GITHUB_API_CONNECTOR_ID"] != "conn_api" || env["GITHUB_GIT_CONNECTOR_ID"] != "conn_git" {
 		t.Fatalf("missing connector IDs in worker env: %+v", env)
 	}
@@ -140,13 +145,33 @@ func TestProvisionTemplateStepHappyPathAndFailedAuditAbortsCheckpoint(t *testing
 		cfg.Raw.PromptsDir = "../../deploy/prompts"
 		cfg.Raw.WorkerSidecarBinaryPath = "steps_template_test.go"
 
-		fakeExec := func(_ context.Context, _ *spritesdk.Client, _ string, script string, logLine func(string)) error {
-			if failAudit && strings.Contains(script, "pre-checkpoint secret") {
-				logLine("AUDIT FAILED: secret found")
-				return errors.New("exit status 1")
+		workspace := t.TempDir()
+		project := filepath.Join(workspace, "project")
+		if err := os.Mkdir(project, 0700); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(project, "keep.txt")
+		if failAudit {
+			if err := os.WriteFile(sentinel, []byte("existing checkout"), 0600); err != nil {
+				t.Fatal(err)
 			}
-			logLine("exec ok")
-			return nil
+		}
+
+		fakeExec := func(ctx context.Context, _ *spritesdk.Client, _ string, script string, logLine func(string)) error {
+			if script != templateAuditScript {
+				return nil
+			}
+			script = strings.NewReplacer(
+				"/workspace/", `"$PWD"/`,
+				"/root/.git-credentials", `"$PWD"/root-git-credentials`,
+				"/home/sprite/.git-credentials", `"$PWD"/sprite-git-credentials`,
+			).Replace(script)
+			cmd := exec.CommandContext(ctx, "bash", "-c", "curl() { :; }\n"+script)
+			cmd.Dir = workspace
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+			out, err := cmd.CombinedOutput()
+			logLine(strings.TrimSpace(string(out)))
+			return err
 		}
 
 		eng := NewEngine(&Lifecycle{}, func(ValidatedConfig) []StepSpec {
@@ -171,6 +196,13 @@ func TestProvisionTemplateStepHappyPathAndFailedAuditAbortsCheckpoint(t *testing
 			t.Fatalf("Start: %v", err)
 		}
 		done := waitForRunDone(t, eng, snap.ID)
+		if failAudit {
+			if data, err := os.ReadFile(sentinel); err != nil || string(data) != "existing checkout" {
+				t.Fatalf("audit affected existing checkout: %q, %v", data, err)
+			}
+		} else if _, err := os.Lstat(project); !os.IsNotExist(err) {
+			t.Fatalf("checkpoint would retain /workspace/project: %v", err)
+		}
 		return done, checkpointCalled, stopCalled, sidecarEnv
 	}
 

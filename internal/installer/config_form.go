@@ -205,8 +205,8 @@ func ValidateInstallConfig(in InstallConfig) (ValidatedConfig, map[string]string
 	if cfg.FlyOrg == "" {
 		errs["fly_org"] = "Fly.io organization slug is required"
 	}
-	if !spriteNamePattern.MatchString(cfg.OrchestratorSpriteName) {
-		errs["orchestrator_sprite_name"] = "must be lowercase alphanumeric and hyphens (1–63 chars)"
+	if !spriteNamePattern.MatchString(cfg.OrchestratorSpriteName) || strings.Contains(cfg.OrchestratorSpriteName, "--") || len("callback--")+len(cfg.OrchestratorSpriteName) > 63 {
+		errs["orchestrator_sprite_name"] = "use lowercase letters, digits and single hyphens (1–53 chars) for the private callback address"
 	}
 	if !spriteNamePattern.MatchString(cfg.WorkerTemplateName) {
 		errs["worker_template_name"] = "must be lowercase alphanumeric and hyphens (1–63 chars)"

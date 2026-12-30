@@ -190,7 +190,7 @@ func RunPreflight(ctx context.Context, fly *FlyClient, validated ValidatedConfig
 				Kind:   "connector",
 				Name:   "github-git-custom-api",
 				Action: PreflightCreate,
-				Detail: "will create Custom API Git Connector for https://github.com (role=worker, prefix wk-)",
+				Detail: "will create Custom API Git Connector for https://github.com (role=worker)",
 			})
 		}
 	} else {
@@ -198,7 +198,7 @@ func RunPreflight(ctx context.Context, fly *FlyClient, validated ValidatedConfig
 			Kind:   "connector",
 			Name:   "github-git-custom-api",
 			Action: PreflightCreate,
-			Detail: "will create Custom API Git Connector for https://github.com (role=worker, prefix wk-)",
+			Detail: "will create Custom API Git Connector for https://github.com (role=worker)",
 		})
 	}
 

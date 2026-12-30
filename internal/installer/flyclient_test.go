@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -12,31 +14,55 @@ import (
 )
 
 func TestFlyClientMintsAndCachesOrgSpritesTokenOn401(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	// flyctl accepts --expiry, but the resulting token can't mint children.
+	if err := os.WriteFile(filepath.Join(dir, "fly"), []byte(`#!/bin/sh
+case " $* " in
+  *" --expiry "*) echo narrowed_sprites_tok ;;
+  *) echo root_sprites_tok ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+
 	var authHeaders []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
 		authHeaders = append(authHeaders, auth)
-		if auth != "Bearer minted_sprites_tok" {
-			w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Type", "application/json")
+		switch auth {
+		case "Bearer root_sprites_tok", "Bearer narrowed_sprites_tok":
+		default:
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":"authentication failed"}`))
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/tokens" {
+			if auth == "Bearer narrowed_sprites_tok" {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":"token does not allow this request: token_mint_ttl"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"tok_child","token":"child_sprites_tok"}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"sprites":[{"id":"sp_1","name":"demo"}]}`))
 	}))
 	defer srv.Close()
 
+	const flyToken = "fm2_user_login_token"
+	mint := defaultMintSpritesToken(flyToken)
 	var mintCalls atomic.Int32
 	client, err := NewFlyClient(FlyClientOptions{
-		Token:          "fm2_user_login_token",
+		Token:          flyToken,
 		SpritesBaseURL: srv.URL + "/v1",
 		MintSpritesToken: func(ctx context.Context, orgSlug string) (string, error) {
 			mintCalls.Add(1)
 			if orgSlug != "my-org" {
 				t.Errorf("mint orgSlug = %q, want my-org", orgSlug)
 			}
-			return "minted_sprites_tok", nil
+			return mint(ctx, orgSlug)
 		},
 	})
 	if err != nil {
@@ -52,9 +78,13 @@ func TestFlyClientMintsAndCachesOrgSpritesTokenOn401(t *testing.T) {
 		t.Fatalf("unexpected sprites: %+v", resp.Sprites)
 	}
 
-	// Second call should use the cached minted token directly without another 401 or mint.
-	if _, err := client.SpritesForOrg("my-org").Sprites.List(context.Background(), spritesdk.SpriteListParams{}); err != nil {
-		t.Fatalf("second Sprites.List: %v", err)
+	// A fresh SDK client must use the cached parent to mint a deployment token.
+	child, err := client.SpritesForOrg("my-org").Tokens.Create(t.Context(), spritesdk.TokenCreateParams{
+		TTL:     spritesdk.Some(int64(30 * 24 * 3600)),
+		Sprites: spritesdk.Some(spritesdk.TokenSprites{"demo": {spritesdk.TokenActionRead}}),
+	})
+	if err != nil || child.Token != "child_sprites_tok" {
+		t.Fatalf("minting a scoped child with the cached parent failed: %v", err)
 	}
 
 	if got := mintCalls.Load(); got != 1 {
@@ -62,8 +92,8 @@ func TestFlyClientMintsAndCachesOrgSpritesTokenOn401(t *testing.T) {
 	}
 	if len(authHeaders) != 3 ||
 		authHeaders[0] != "Bearer fm2_user_login_token" ||
-		authHeaders[1] != "Bearer minted_sprites_tok" ||
-		authHeaders[2] != "Bearer minted_sprites_tok" {
+		authHeaders[1] != "Bearer root_sprites_tok" ||
+		authHeaders[2] != "Bearer root_sprites_tok" {
 		t.Fatalf("unexpected Authorization sequence: %v", authHeaders)
 	}
 }

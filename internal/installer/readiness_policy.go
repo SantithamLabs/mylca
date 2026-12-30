@@ -33,52 +33,47 @@ func (a *githubAudit) policies(webhookURL string) {
 		}
 	}
 	a.add("Organization base permissions", base, "Set organization base permissions to No permission.")
-	a.add("Organization private forking", fork, "Allow private forks and confirm enterprise policies permit forks into the bot’s personal account.")
-	a.workflowPolicy(prefix, "public", "Organization")
-	a.workflowPolicy(prefix, "private", "Organization")
-	if webhookURL == "" {
-		a.add("Organization webhook", notApplicable, "Refresh at handoff with the deployment’s webhook URL.")
-		return
+	a.add("Organization private forking", fork, "Enable private repository forking in the organization’s member privileges.")
+	a.add("Organization public fork PR approval", a.publicForkApproval(prefix), "Require approval for all external contributors. Organization members may bypass approval.")
+	a.add("Organization private fork PR workflows", a.privateForkWorkflows(prefix), "Enable private fork PR workflows, require approval and disable sending write tokens, secrets and variables.")
+	if webhookURL != "" {
+		a.add("Organization webhook", a.webhookPolicy(prefix, webhookURL), "Configure one active application/json hook at the handoff URL with exactly the six listed events.")
 	}
-	a.add("Organization webhook", a.webhookPolicy(prefix, webhookURL), "Configure one active application/json hook at the handoff URL with exactly the six listed events. Leave unrelated hooks alone.")
 }
 
-func (a *githubAudit) workflowPolicy(prefix, visibility, label string) {
-	path := prefix + "/actions/permissions/"
-	status := unverifiable
-	switch visibility {
-	case "public":
-		var policy struct {
-			Approval string `json:"approval_policy"`
-		}
-		if a.readPolicy(path+"fork-pr-contributor-approval", &policy) {
-			switch policy.Approval {
-			case "all_external_contributors":
-				status = passed
-			case "first_time_contributors", "first_time_contributors_new_to_github":
-				status = failed
-			}
-		}
-		a.add(label+" public fork PR approval", status, "Require approval for all external contributors. Organization members may bypass approval.")
-	case "private":
-		var policy struct {
-			Run      *bool `json:"run_workflows_from_fork_pull_requests"`
-			Approval *bool `json:"require_approval_for_fork_pr_workflows"`
-			Write    *bool `json:"send_write_tokens_to_workflows"`
-			Secrets  *bool `json:"send_secrets_and_variables"`
-		}
-		if a.readPolicy(path+"fork-pr-workflows-private-repos", &policy) {
-			// A known violation blocks provisioning even if another field is absent.
-			switch {
-			case policy.Run != nil && !*policy.Run, policy.Approval != nil && !*policy.Approval,
-				policy.Write != nil && *policy.Write, policy.Secrets != nil && *policy.Secrets:
-				status = failed
-			case policy.Run != nil && policy.Approval != nil && policy.Write != nil && policy.Secrets != nil:
-				status = passed
-			}
-		}
-		a.add(label+" private fork PR workflows", status, "Enable private fork PR workflows, require approval and disable sending write tokens, secrets and variables.")
+func (a *githubAudit) publicForkApproval(prefix string) string {
+	var policy struct {
+		Approval string `json:"approval_policy"`
 	}
+	if a.readPolicy(prefix+"/actions/permissions/fork-pr-contributor-approval", &policy) {
+		switch policy.Approval {
+		case "all_external_contributors":
+			return passed
+		case "first_time_contributors", "first_time_contributors_new_to_github":
+			return failed
+		}
+	}
+	return unverifiable
+}
+
+func (a *githubAudit) privateForkWorkflows(prefix string) string {
+	var policy struct {
+		Run      *bool `json:"run_workflows_from_fork_pull_requests"`
+		Approval *bool `json:"require_approval_for_fork_pr_workflows"`
+		Write    *bool `json:"send_write_tokens_to_workflows"`
+		Secrets  *bool `json:"send_secrets_and_variables"`
+	}
+	if a.readPolicy(prefix+"/actions/permissions/fork-pr-workflows-private-repos", &policy) {
+		// A known violation blocks provisioning even if another field is absent.
+		switch {
+		case policy.Run != nil && !*policy.Run, policy.Approval != nil && !*policy.Approval,
+			policy.Write != nil && *policy.Write, policy.Secrets != nil && *policy.Secrets:
+			return failed
+		case policy.Run != nil && policy.Approval != nil && policy.Write != nil && policy.Secrets != nil:
+			return passed
+		}
+	}
+	return unverifiable
 }
 
 type organizationHook struct {

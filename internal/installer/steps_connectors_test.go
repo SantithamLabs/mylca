@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -213,7 +214,18 @@ func TestProvisionConnectorsStepIdempotencyAndPolicies(t *testing.T) {
 			break
 		}
 	}
-	if !foundMembership || gotGitPolicy == nil {
-		t.Fatalf("expected OAuth policy to allow %s and Git policy to be updated", wantMembership)
+	if !foundMembership {
+		t.Fatalf("expected OAuth policy to allow %s", wantMembership)
+	}
+	wantGitPolicy := map[string]any{
+		"sprite_labels": []any{"role=worker"},
+		"allowed_endpoints": []any{
+			"/" + cfg.Raw.GitHubOrgLogin + "/*",
+			"/" + cfg.Raw.GitHubBotLogin + "/*",
+		},
+	}
+	if !reflect.DeepEqual(gotGitPayload["access_policy"], wantGitPolicy) ||
+		!reflect.DeepEqual(gotGitPolicy["access_policy"], wantGitPolicy) {
+		t.Fatalf("Git policy on create = %v, on update = %v, want %v", gotGitPayload["access_policy"], gotGitPolicy["access_policy"], wantGitPolicy)
 	}
 }

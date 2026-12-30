@@ -77,11 +77,11 @@ The table below summarizes component exposure and stored secrets under a standar
 
 | Component | Sprite Label | Inbound Surface | Outbound Surface | Provisioned Credentials |
 | --- | --- | --- | --- | --- |
-| **Orchestrator Sprite** (`orchestrator`) | `role=orchestrator` | Public `webhook` (`:8080`); private `callback` (`:8081`, granted to `role=worker`) | GitHub OAuth Connector for eligibility, bot fork creation and CI, `api.sprites.dev`, read-only Fly organization usage (§8.1), internal `sidecar` (`:8001`) on `role=worker` | `GITHUB_WEBHOOK_SECRET`, `SPRITES_API_TOKEN`, scoped billing read credential if required (§8.1) |
+| **Orchestrator Sprite** (`orchestrator`) | `role=orchestrator` | Public `webhook` (`:8080`); private `callback` (`:8081`, granted to `role=worker`) | GitHub OAuth Connector for eligibility, bot fork creation and CI, `api.sprites.dev`, read-only Fly organization usage (§8.1), internal `sidecar` (`:8001`) on `role=worker` | `GITHUB_WEBHOOK_SECRET`, `SPRITES_API_TOKEN`, `SPRITES_WORKER_READ_TOKEN`, scoped billing read credential if required (§8.1) |
 | **Worker Template** (`worker-template`) | `role=worker` | Stopped source for Checkpoint `v1` (pre-baked with Nix, `devenv`, OpenHands) | Default outbound networking for bootstrap and build downloads | None |
 | **Per-Task Worker** (`wk-{repo_id}-{num}-g{generation}`) | `role=worker` | Private `sidecar` (`:8001`, granted to `role=orchestrator`) and Agent Server on loopback (`127.0.0.1:8000`, reached by the operator tunnel) | GitHub OAuth, Git and model Connectors, internal `callback` on `orchestrator` and default outbound networking | None |
 | **GitHub OAuth Connector** (Fly host) | Orchestrator and task Workers | Host gateway | `https://api.github.com` | Bot OAuth token |
-| **Custom API Connector for Git** (Fly host) | `role=worker` with name prefix `wk-` | Host gateway | `https://github.com` under the organization and bot prefixes (§4.1) | Bot login and classic PAT encoded for HTTP Basic |
+| **Custom API Connector for Git** (Fly host) | `role=worker` | Host gateway | `https://github.com` under the organization and bot prefixes (§4.1) | Bot login and classic PAT encoded for HTTP Basic |
 | **Model Connectors** (Fly host) | `role=worker` | Host gateway | Configured model APIs (§7.3) | Provider API keys |
 
 ### Centralized Timing & Limit Constants
@@ -128,7 +128,7 @@ The operator manages both connections in Fly outside the Sprites. The gateway au
 
 **GitHub API.** Grant the built-in `github` OAuth Connector to the orchestrator and task Workers. Verify `GET /user` matches `GITHUB_BOT_LOGIN` before using the connection for work. Route all REST and GraphQL requests through its gateway URL, including fork readiness, CI, PRs, reviews and comments. Set the `go-github` base URL with a trailing slash. Preserve the gateway path prefix in adapters and pagination. Send no client authorization header. Configure the API policy once for required routes across the deployment. Allow `GET /user/repos` for explicit access checks (§6.2), include numeric repository lookups and use owner prefixes for named repository routes such as `/repos/{ORG}/*` and `/repos/{bot_login}/*`. Verify access from both roles. Keep temporary Actions log download URLs out of diagnostics and agent context.
 
-**Git transport.** Restrict a `custom_api` Connector to `role=worker` and the `wk-` name prefix. Set `base_api_url` to `https://github.com`, `auth_method` to `header`, `auth_header_prefix` to `Basic` and `access_token` to the single-line Base64 encoding of `{bot_login}:{PAT}` without a trailing newline. Treat that value as a secret. Verify the PAT owner outside the Sprites at setup and rotation. [Custom API fields](https://docs.fly.io/sprites/api/connectors/create-a-custom-api-connector)
+**Git transport.** Restrict a `custom_api` Connector to `role=worker`, which the stopped template and its forks carry. Do not add a Sprite name prefix: Fly rejects scoped forks into protected prefixes. Set `base_api_url` to `https://github.com`, `auth_method` to `header`, `auth_header_prefix` to `Basic` and `access_token` to the single-line Base64 encoding of `{bot_login}:{PAT}` without a trailing newline. Treat that value as a secret. Verify the PAT owner outside the Sprites at setup and rotation. [Custom API fields](https://docs.fly.io/sprites/api/connectors/create-a-custom-api-connector)
 
 Set the Git Connector’s `allowed_endpoints` once to `["/{ORG}/*", "/{bot_login}/*"]` after substituting the two canonical logins. Verify the saved policy. Only a change to an owner login requires updating these prefixes. Repository additions, renames within an owner and access revocations require no Connector edits. Keep Connector administration outside both Sprites.
 
@@ -384,7 +384,7 @@ The $18 default mirrors the existing [Fly spend alert](https://docs.fly.io/about
 
 **Sprites 2 HTTP API.** Send `Sprites-Api-Version: 2026-12-01` on every direct control-plane request to `https://api.sprites.dev/v1`, including [fork](https://docs.fly.io/sprites/api/2026-12-01/checkpoints/fork-a-sprite-from-a-checkpoint), inspection and deletion. The [Sprites 2 API](https://docs.fly.io/sprites/quickstart) uses the same `/v1` prefix as Sprites 1. Verify `backend == "sprites_2"` on the orchestrator, template and Worker before dispatch.
 
-**Lifecycle permissions.** The orchestrator forks Workers with `POST /v1/sprites/{template}/fork` and `{"id":"v1","new_sprite_name":"..."}`. Use the checkpoint ID returned by the template's checkpoint operation as `id`. Scope the short-lived Sprites token to `read,fork,create` and a namespace covering the template and its Workers. Keep the token on the orchestrator. Delete Workers with `sprite-env sprite destroy` using the destroy grant.
+**Lifecycle permissions.** The orchestrator forks Workers with `POST /v1/sprites/{template}/fork`, using the returned checkpoint ID and the reserved Worker name. Fly requires `create` on `*` for forks. Give `SPRITES_API_TOKEN` that action, `read` and `fork` on the existing template, and `read` on the orchestrator. Give the separate `SPRITES_WORKER_READ_TOKEN` only `read` on `*` with `name_prefix: wk-`. Keep both tokens on the orchestrator; do not substitute an administrator token. Delete Workers with `sprite-env sprite destroy` using the destroy grant.
 
 ```bash
 ORG="your-fly-org"

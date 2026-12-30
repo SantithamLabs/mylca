@@ -13,9 +13,13 @@ import (
 )
 
 const (
-	DefaultPort    = 8001
-	DefaultTimeout = 15 * time.Second
-	turnsPath      = "/internal/v1/turns"
+	hostPrefix = "sidecar--"
+	hostSuffix = ".sprite.internal"
+	turnsPath  = "/internal/v1/turns"
+
+	// Any request can wake a cold Worker. Sprites waits up to a minute for
+	// the service to listen while the sidecar starts the Agent Server.
+	DefaultTimeout = time.Minute + 15*time.Second
 )
 
 var spriteNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -42,14 +46,24 @@ func ValidSpriteName(name string) bool {
 	return spriteNamePattern.MatchString(name)
 }
 
+// BaseURL addresses the granted HTTP service on a validated Worker. Sprites
+// routes the service name to its listener; the caller doesn't dial port 8001.
+func BaseURL(spriteName string) string {
+	return "http://" + hostPrefix + spriteName + hostSuffix
+}
+
+func validTarget(name string) bool {
+	return len(hostPrefix)+len(name) <= 63 && !strings.Contains(name, "--") && ValidSpriteName(name)
+}
+
 func (c *Client) endpoint(spriteName, path string) (string, error) {
-	if !ValidSpriteName(spriteName) {
+	if !validTarget(spriteName) {
 		return "", errors.New("invalid worker sprite name")
 	}
 	if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "?#\\") {
 		return "", errors.New("invalid sidecar path")
 	}
-	return fmt.Sprintf("http://%s.sprite.internal:%d%s", spriteName, DefaultPort, path), nil
+	return BaseURL(spriteName) + path, nil
 }
 
 func (c *Client) httpClient() *http.Client {
@@ -73,13 +87,9 @@ func (g guardedSidecarTransport) RoundTrip(req *http.Request) (*http.Response, e
 	if u == nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, errors.New("invalid sidecar request URL")
 	}
-	host := u.Host
-	suffix := fmt.Sprintf(".sprite.internal:%d", DefaultPort)
-	if !strings.HasSuffix(host, suffix) {
-		return nil, errors.New("sidecar request outside .sprite.internal")
-	}
-	label := strings.TrimSuffix(host, suffix)
-	if !ValidSpriteName(label) {
+	host, hasPrefix := strings.CutPrefix(u.Host, hostPrefix)
+	label, hasSuffix := strings.CutSuffix(host, hostSuffix)
+	if !hasPrefix || !hasSuffix || !validTarget(label) {
 		return nil, errors.New("invalid sidecar target sprite")
 	}
 	if len(req.Header.Values("Authorization")) > 0 ||
@@ -99,7 +109,7 @@ func (g guardedSidecarTransport) RoundTrip(req *http.Request) (*http.Response, e
 	return resp, err
 }
 
-// Ready checks GET /readyz on the verified Worker's private sidecar (port 8001).
+// Ready checks GET /readyz on the verified Worker's private sidecar.
 func (c *Client) Ready(ctx context.Context, spriteName string) error {
 	url, err := c.endpoint(spriteName, "/readyz")
 	if err != nil {

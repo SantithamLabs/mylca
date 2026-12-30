@@ -40,7 +40,7 @@ func newFakeWorkerGateway(t *testing.T) *fakeWorkerGateway {
 		listStatus: http.StatusOK,
 		listBody: `{"connections":[
 			{"id":"oauth-bot","provider":"github","connection_type":"oauth","allowed":true,"gateway_base_url":"http://sprite.internal/v1/gateway/oauth-v1"},
-			{"id":"git-bot","provider":"custom_api","connection_type":"api_key","allowed":true,"gateway_base_url":"http://sprite.internal/v1/gateway/git-v1"}
+			{"id":"git-bot","provider":"custom_api","connection_type":"oauth","gateway_base_url":"http://sprite.internal/v1/gateway/git-v1"}
 		]}`,
 		userRoutes: map[string]fakeResponse{
 			"/v1/gateway/oauth-v1/user": {status: http.StatusOK, body: `{"login":"Helper-Bot","id":99}`},
