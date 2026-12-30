@@ -169,7 +169,7 @@ func (u *updater) applyRouterEnv(ctx context.Context, original service, env, key
 	if err := u.fly.setEnv(ctx, sprite, name, original, env); err != nil {
 		return err
 	}
-	if err := u.fly.probe(ctx, sprite, original.port, "/healthz", "204"); err != nil {
+	if err := u.fly.probe(ctx, sprite, original.port, "/healthz", "204", healthProbeSeconds); err != nil {
 		return err
 	}
 	updated, err := u.fly.service(ctx, sprite, name, routerProgram)

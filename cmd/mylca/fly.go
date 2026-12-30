@@ -60,7 +60,7 @@ func flyError(ctx context.Context, op string, err error) error {
 func (s sdkSprites) exec(ctx context.Context, sprite string, input io.Reader, args ...string) ([]byte, error) {
 	cmd := s.client.Sprites.Exec.Command(sprite, args[0], args[1:]...)
 	if input == nil {
-		return cmd.Output(ctx, 60*time.Second)
+		return cmd.Output(ctx, 90*time.Second)
 	}
 	var out bytes.Buffer
 	cmd.Stdin, cmd.Stdout = input, &out
@@ -244,9 +244,12 @@ func (f flyTarget) restore(ctx context.Context, sprite, dest string) error {
 	return flyError(ctx, "restore executable on "+sprite, err)
 }
 
-func (f flyTarget) probe(ctx context.Context, sprite string, port int, route, expected string) error {
+const healthProbeSeconds = 15
+
+func (f flyTarget) probe(ctx context.Context, sprite string, port int, route, expected string, retrySeconds int) error {
 	url := "http://127.0.0.1:" + strconv.Itoa(port) + route
-	out, err := f.exec(ctx, sprite, nil, "curl", "--noproxy", "*", "--retry", "15", "--retry-connrefused", "--retry-delay", "1", "--max-time", "4", "--fail", "--silent", "--show-error", "--output", "/dev/null", "--write-out", "%{http_code}", url)
+	window := strconv.Itoa(retrySeconds)
+	out, err := f.exec(ctx, sprite, nil, "curl", "--noproxy", "*", "--retry", window, "--retry-max-time", window, "--retry-connrefused", "--retry-delay", "1", "--max-time", "4", "--fail", "--silent", "--show-error", "--output", "/dev/null", "--write-out", "%{http_code}", url)
 	if err != nil {
 		return flyError(ctx, "probe "+sprite+" "+url, err)
 	}

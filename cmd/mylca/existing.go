@@ -79,7 +79,7 @@ func (u *updater) upgradeExisting(ctx context.Context, router service) (err erro
 			if e := u.fly.serviceAction(cleanup, u.o.router, "start", u.o.routerService); e != nil {
 				err = errors.Join(err, fmt.Errorf("resume router: %w", e))
 			} else {
-				err = errors.Join(err, u.fly.probe(cleanup, u.o.router, router.port, "/healthz", "204"))
+				err = errors.Join(err, u.fly.probe(cleanup, u.o.router, router.port, "/healthz", "204", healthProbeSeconds))
 			}
 		}
 		for _, name := range paused {

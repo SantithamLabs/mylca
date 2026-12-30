@@ -105,6 +105,46 @@ func TestSleepLostPromptAndRestart(t *testing.T) {
 	}
 }
 
+func TestServerIgnoresReusedPID(t *testing.T) {
+	other := exec.Command("sleep", "60")
+	other.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		other.Process.Kill()
+		other.Wait()
+	})
+
+	s := NewServer(New(t.TempDir()))
+	if err := os.MkdirAll(filepath.Dir(s.pidPath()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.pidPath(), []byte(strconv.Itoa(other.Process.Pid)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if exited, err := s.VerifyExited(t.Context()); err != nil || !exited {
+		t.Fatalf("previous Agent Server not recognized as gone: exited=%t, err=%v", exited, err)
+	}
+	if err := s.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("unrelated process was signaled: %v", err)
+	}
+
+	// An occupied Agent Server port still blocks startup; a stale PID does
+	// not give the sidecar ownership of the listener.
+	ready := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"status":"ready"}`)
+	}))
+	defer ready.Close()
+	s.Client.base = ready.URL
+	if _, err := s.Ensure(t.Context()); err == nil || err.Error() != "unmanaged Agent Server" {
+		t.Fatalf("startup accepted an unmanaged Agent Server: %v", err)
+	}
+}
+
 func TestStopStuckTools(t *testing.T) {
 	s := NewServer(New(t.TempDir()))
 	if err := os.MkdirAll(filepath.Dir(s.pidPath()), 0700); err != nil {
