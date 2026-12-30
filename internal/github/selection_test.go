@@ -1,9 +1,11 @@
 package github
 
 import (
+	"fmt"
+	"testing"
+
 	"github.com/dkh/mylca/internal/config"
 	"github.com/dkh/mylca/internal/connectors"
-	"testing"
 )
 
 func TestSelectModel(t *testing.T) {
@@ -29,4 +31,51 @@ func TestSelectModel(t *testing.T) {
 	e.Comment.Author.ID = 10
 	e.Comment.RequestedModel = "unknown"
 	check("admin", "old")
+}
+
+func TestSelectModelFromAssignedIssue(t *testing.T) {
+	g := newFakeWorkerGateway(t)
+	set := func(path, body string) {
+		g.userRoutes["/v1/gateway/oauth-v1"+path] = fakeResponse{status: 200, body: body}
+	}
+	set("/repositories/1", `{"id":1,"name":"repo","owner":{"id":42,"type":"Organization","login":"org"},"visibility":"private","permissions":{"pull":true,"push":false}}`)
+	set("/repositories/2", `{"id":2,"name":"fork","owner":{"id":99,"login":"helper-bot"},"fork":true,"parent":{"id":1},"visibility":"private","permissions":{"push":true}}`)
+	a, err := ConnectWorker(t.Context(), connectors.Gateway{Transport: g}, workerCfg(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := config.Catalog{Default: "default", Models: map[string]config.Model{"chosen": {}}}
+	for _, tc := range []struct {
+		name, event, body, permission string
+		permissionUserID              int
+		want                          string
+	}{
+		{"description", "issues", " \r\n/model chosen\r\nImplement the task.", "write", 10, "chosen"},
+		{"reader", "issues", "/model chosen", "read", 10, "default"},
+		{"wrong permission identity", "issues", "/model chosen", "admin", 11, "default"},
+		{"unknown alias", "issues", "/model other", "admin", 10, "default"},
+		{"command in example", "issues", "Example:\n/model chosen", "admin", 10, "default"},
+		{"indented command", "issues", "    /model chosen", "admin", 10, "default"},
+		{"comment", "issue_comment", "/model chosen", "admin", 10, "default"},
+		{"command only in comment", "issues", "Implement the task.", "admin", 10, "default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set("/repos/org/repo/issues/3", fmt.Sprintf(`{"number":3,"state":"open","body":%q,"user":{"id":10,"login":"alice"},"assignees":[{"id":99,"login":"helper-bot"}]}`, tc.body))
+			set("/repos/org/repo/collaborators/alice/permission", fmt.Sprintf(`{"permission":%q,"user":{"id":%d,"login":"alice"}}`, tc.permission, tc.permissionUserID))
+			e := Event{RepoID: 1, ForkRepoID: 2, BaseRef: "main", IssueNumber: 3, EventType: tc.event, Action: "assigned", Sender: &User{ID: 12, Login: "bob"}}
+			if tc.event == "issue_comment" {
+				e.Action = "created"
+			}
+			if tc.event == "issue_comment" || tc.name == "command only in comment" {
+				e.Comment = &Comment{ID: 1, Author: &User{ID: 10, Login: "alice"}, MentionsBot: true, RequestedModel: "chosen"}
+			}
+			target, err := a.API.LoadTurn(t.Context(), "CODE", e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := a.API.SelectModel(t.Context(), c, "", target, e); got != tc.want {
+				t.Fatalf("selected %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

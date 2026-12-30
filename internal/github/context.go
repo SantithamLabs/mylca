@@ -17,6 +17,7 @@ type TurnContext struct {
 	Base, Branch, HeadSHA string
 	Title, Body, Review   string
 	Conversation, Inline  []Feedback
+	issueAuthor           *User // Live authority for initial model selection; not agent context.
 }
 
 type Feedback struct {
@@ -84,6 +85,7 @@ func (api *API) LoadTurn(ctx context.Context, mode string, e Event) (TurnContext
 			for _, u := range issue.Assignees {
 				if api.isBot(u) {
 					t.Title, t.Body = issue.GetTitle(), issue.GetBody()
+					t.issueAuthor = user(issue.GetUser())
 					return t, nil
 				}
 			}

@@ -7,15 +7,25 @@ import (
 	"github.com/dkh/mylca/internal/config"
 )
 
-// SelectModel accepts commands only from the original PR conversation
-// comment. The webhook sender, PR author and review thread are not proxies
-// for that commenter's current repository permission.
+// SelectModel accepts a directive from the live issue description on assignment,
+// or from the original PR conversation comment on follow-up turns.
 func (api *API) SelectModel(ctx context.Context, c config.Catalog, current string, t TurnContext, e Event) string {
 	if current == "" {
 		current = c.Default
 	}
+	if e.RepoID != t.Upstream.ID {
+		return current
+	}
+	if e.EventType == "issues" && e.Action == "assigned" && e.IssueNumber > 0 && e.PRNumber == 0 {
+		if alias := issueModel(t.Body); alias != "" {
+			if _, ok := c.Models[alias]; ok && api.canSelectModel(ctx, t.Upstream, t.issueAuthor) {
+				return alias
+			}
+		}
+		return current
+	}
 	comment := e.Comment
-	if e.EventType != "issue_comment" || e.Action != "created" || e.PRNumber <= 0 || e.RepoID != t.Upstream.ID || comment == nil ||
+	if e.EventType != "issue_comment" || e.Action != "created" || e.PRNumber <= 0 || comment == nil ||
 		!comment.MentionsBot || comment.Author == nil || comment.Author.ID <= 0 || comment.ID <= 0 {
 		return current
 	}
@@ -27,18 +37,42 @@ func (api *API) SelectModel(ctx context.Context, c config.Catalog, current strin
 			continue
 		}
 		match := modelCommand.FindStringSubmatch(live.Body)
-		if live.AuthorID != comment.Author.ID || !validPart(live.Author) || !strings.EqualFold(live.Author, comment.Author.Login) ||
-			match == nil || match[2] != comment.RequestedModel {
-			return current
-		}
-		grant, _, err := api.client.Repositories.GetPermissionLevel(ctx, t.Upstream.Owner, t.Upstream.Name, live.Author)
-		if err != nil || grant.GetUser().GetID() != live.AuthorID || !strings.EqualFold(grant.GetUser().GetLogin(), live.Author) {
-			return current
-		}
-		switch grant.GetPermission() {
-		case "write", "maintain", "admin":
+		if live.AuthorID == comment.Author.ID && strings.EqualFold(live.Author, comment.Author.Login) &&
+			match != nil && match[2] == comment.RequestedModel &&
+			api.canSelectModel(ctx, t.Upstream, &User{ID: live.AuthorID, Login: live.Author}) {
 			return comment.RequestedModel
 		}
+		break
 	}
 	return current
+}
+
+// A directive must occupy the first nonblank line, outside quoted or indented prose.
+func issueModel(body string) string {
+	for line := range strings.Lines(body) {
+		line = strings.TrimRight(line, " \t\r\n")
+		if line == "" {
+			continue
+		}
+		if match := modelCommand.FindStringSubmatch(line); match != nil && match[0] == line && match[1] == "" {
+			return match[2]
+		}
+		break
+	}
+	return ""
+}
+
+func (api *API) canSelectModel(ctx context.Context, repo Repository, author *User) bool {
+	if author == nil || author.ID <= 0 || !validPart(author.Login) {
+		return false
+	}
+	grant, _, err := api.client.Repositories.GetPermissionLevel(ctx, repo.Owner, repo.Name, author.Login)
+	if err != nil || grant.GetUser().GetID() != author.ID || !strings.EqualFold(grant.GetUser().GetLogin(), author.Login) {
+		return false
+	}
+	switch grant.GetPermission() {
+	case "write", "maintain", "admin":
+		return true
+	}
+	return false
 }

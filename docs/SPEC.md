@@ -286,7 +286,7 @@ Check eligibility before creating a task and again before admitting any turn, in
 | Event | Eligibility and action |
 | --- | --- |
 | `pull_request.closed` | Terminate the matching task even if the bot closed the PR. |
-| `issues.assigned` | Confirm the assignment to the configured bot account. For a new task, find or create and verify the bot fork with matching visibility. Record the verified fork ID and branch `mylca/issue-{N}` and enqueue `CODE` when the fork is ready. |
+| `issues.assigned` | Confirm the assignment to the configured bot account. For a new task, find or create and verify the bot fork with matching visibility. Record the verified fork ID and branch `mylca/issue-{N}` and enqueue `CODE` when the fork is ready. Before a PR exists, the Worker honors `/model <alias>` on the first nonblank line of the live issue description if the alias is known and the issue author has current repository write access. Issue comments do not select a model. |
 | `pull_request.review_requested` | Only an explicit request for the configured bot account on a human PR authorizes `REVIEW`. Find or create its review task. |
 | `pull_request_review.submitted` | On a bot PR, group `changes_requested` or `commented` feedback into one `CODE` turn per review. |
 | `pull_request_review_comment.created` | On a bot PR, group inline feedback as below. On a tracked human PR, only a thread reply mentioning `@{bot_login}` triggers `REPLY`. Retain the root comment ID. |
