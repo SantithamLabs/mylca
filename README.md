@@ -244,6 +244,15 @@ go run ./cmd/mylca update orchestrator-config --org YOUR_FLY_ORG --turn-timeout 
 
 `orchestrator-config` changes only the supplied tuning flags and keeps the sweeper in sync. The updater restores the prior router and sweeper settings if activation fails. If a previous rollout left an old Worker checkpoint in the sweeper file, either configuration rollout brings it back in sync with the router.
 
+### Rotate the orchestrator's Sprites credentials
+
+```sh
+export FLY_API_TOKEN="$(fly tokens create sprites --org YOUR_FLY_ORG --name mylca-rotation)"
+go run ./cmd/mylca update credentials --org YOUR_FLY_ORG
+```
+
+Use a management token that can mint children; do not add narrowing flags such as `--expiry` to the command that creates it. Rotation mints two scoped credentials valid for up to 30 days and updates both the webhook service and the daily sweeper. It restarts the router and restores the prior configuration if activation fails. It does not modify the database, rebuild binaries, or revoke previous credentials. Use `--orchestrator` and `--router-service` for nondefault names; `--template` can assert the configured Worker template.
+
 ## Inspect an existing installation
 
 `mylca status` prints the most recent turns plus totals for a deployment: tasks by state and kind, turns by status, mode and trigger, delivery totals, and the three tasks with the most turns. `--json` prints the same report as JSON for scripts; `--limit` sets how many recent turns to show, and `--orchestrator`/`--router-service` select nondefault names.

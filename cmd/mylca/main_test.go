@@ -35,6 +35,7 @@ func TestOrganizationSelection(t *testing.T) {
 		{"update", "worker"},
 		{"update", "worker-config", "--models", "models.yaml"},
 		{"update", "orchestrator-config", "--turn-timeout", "30m"},
+		{"update", "credentials"},
 	} {
 		t.Run(strings.Join(command, " "), func(t *testing.T) {
 			for _, tc := range []struct {

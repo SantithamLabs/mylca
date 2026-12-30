@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dkh/mylca/internal/config"
+	"github.com/dkh/mylca/internal/sprites"
 )
 
 func addTuningFlags(fs *flag.FlagSet, values map[string]string) {
@@ -63,6 +65,26 @@ func (u *updater) updateTuning(ctx context.Context, router service) error {
 		return err
 	}
 	fmt.Fprintf(u.out, "Updated router and sweeper settings: %s\n", strings.Join(slices.Sorted(maps.Keys(u.o.tuning)), ", "))
+	return nil
+}
+
+func (u *updater) rotateCredentials(ctx context.Context, router service) error {
+	template, err := u.workerTemplate(ctx, router)
+	if err != nil {
+		return err
+	}
+	patch := make(map[string]string, 2)
+	for _, spec := range sprites.OrchestratorTokenSpecs(u.o.router, template) {
+		token, err := u.fly.mintToken(ctx, spec.Env, spec.Params)
+		if err != nil {
+			return err
+		}
+		patch[spec.Env] = token
+	}
+	if err := u.changeRouterConfig(ctx, router, patch); err != nil {
+		return err
+	}
+	fmt.Fprintln(u.out, "Rotated scoped Sprites credentials for the router and daily sweeper")
 	return nil
 }
 
@@ -179,8 +201,8 @@ func (u *updater) applyRouterEnv(ctx context.Context, original service, env, key
 	if !maps.Equal(updated.env, env) || updated.exposure != original.exposure {
 		return errors.New("router service did not retain the expected environment and exposure")
 	}
-	// Check the running process, not only the control-plane definition. Only
-	// non-secret tuning keys and the checkpoint ID can reach this command.
+	// Verify the running process without sending environment values in exec
+	// arguments or printing them. Hash the same NUL-terminated entries as /proc.
 	const checkProcess = `program=$1; shift
 i=0
 while [ "$i" -lt 15 ]; do
@@ -191,7 +213,9 @@ while [ "$i" -lt 15 ]; do
     ok=1
     for entry do
       case "$entry" in
-        *=*) grep -zFxq -- "$entry" "$p/environ" 2>/dev/null || ok=0;;
+        *=*) key=${entry%%=*}
+             got=$(grep -z -- "^$key=" "$p/environ" 2>/dev/null | sha256sum)
+             [ "${got%% *}" = "${entry#*=}" ] || ok=0;;
         *) grep -zq -- "^$entry=" "$p/environ" 2>/dev/null && ok=0;;
       esac
     done
@@ -204,7 +228,7 @@ exit 1`
 	for _, key := range slices.Sorted(maps.Keys(keys)) {
 		arg := key
 		if value, ok := env[key]; ok {
-			arg += "=" + value
+			arg = fmt.Sprintf("%s=%x", key, sha256.Sum256([]byte(key+"="+value+"\x00")))
 		}
 		args = append(args, arg)
 	}

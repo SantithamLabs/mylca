@@ -70,6 +70,8 @@ func (u *updater) update(ctx context.Context, mode string) error {
 		return u.updateTuning(ctx, router)
 	case "worker-config":
 		return u.updateWorkerConfig(ctx, router)
+	case "credentials":
+		return u.rotateCredentials(ctx, router)
 	default:
 		return u.updateWorkers(ctx, router)
 	}
@@ -135,15 +137,23 @@ for key in GITHUB_TOKEN GH_TOKEN GITHUB_PAT FLY_API_TOKEN SPRITES_API_TOKEN SPRI
 done
 [ ! -e /root/.git-credentials ] && [ ! -e /home/sprite/.git-credentials ]`
 
-func (u *updater) templateService(ctx context.Context, router service) (string, service, error) {
+func (u *updater) workerTemplate(ctx context.Context, router service) (string, error) {
 	template, previous := router.env[templateKey], router.env[checkpointKey]
 	if !slug.MatchString(template) || !slug.MatchString(previous) || template == u.o.router {
-		return "", service{}, errors.New("router is missing a valid Worker template or checkpoint")
+		return "", errors.New("router is missing a valid Worker template or checkpoint")
 	}
 	if u.o.template != "" && template != u.o.template {
-		return "", service{}, fmt.Errorf("router uses template %q, not --template %q", template, u.o.template)
+		return "", fmt.Errorf("router uses template %q, not --template %q", template, u.o.template)
 	}
 	if err := u.fly.requireRole(ctx, template, "worker"); err != nil {
+		return "", err
+	}
+	return template, nil
+}
+
+func (u *updater) templateService(ctx context.Context, router service) (string, service, error) {
+	template, err := u.workerTemplate(ctx, router)
+	if err != nil {
 		return "", service{}, err
 	}
 	worker, err := u.fly.service(ctx, template, u.o.workerService, workerProgram)

@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/dkh/mylca/internal/config"
+	"github.com/dkh/mylca/internal/sprites"
 	spritesdk "github.com/superfly/sprites-go/v2"
 )
 
@@ -39,6 +40,7 @@ type flyFixture struct {
 	installed, restored, registered, restarts, coldStops []string
 	failProbeFor, failActivationFor                      string
 	failInventory                                        bool
+	failMint, failCredentialActivation                   bool
 }
 
 func localFile(t *testing.T, name, data string) string {
@@ -99,6 +101,46 @@ func (f *flyFixture) setEnv(_ context.Context, sprite, name string, _ service, e
 	f.env = maps.Clone(env)
 	f.registered = append(f.registered, f.env[checkpointKey])
 	return nil
+}
+
+const (
+	oldControlToken = "fixture-old-control"
+	oldWorkerToken  = "fixture-old-worker"
+	newControlToken = "fixture-new-control"
+	newWorkerToken  = "fixture-new-worker"
+)
+
+func (f *flyFixture) mintToken(_ context.Context, env string, params spritesdk.TokenCreateParams) (string, error) {
+	actions, _ := params.Sprites.Get()
+	ttl, _ := params.TTL.Get()
+	prefix, _ := params.NamePrefix.Get()
+	want := spritesdk.TokenSprites{"*": {spritesdk.TokenActionRead}}
+	token := newWorkerToken
+	switch env {
+	case sprites.ControlTokenEnv:
+		want = spritesdk.TokenSprites{
+			testRouter:   {spritesdk.TokenActionRead},
+			testTemplate: {spritesdk.TokenActionRead, spritesdk.TokenActionFork},
+			"*":          {spritesdk.TokenActionCreate},
+		}
+		token = newControlToken
+		if prefix != "" {
+			f.t.Fatal("fork credential cannot have a Worker name restriction")
+		}
+	case sprites.WorkerReadTokenEnv:
+		if prefix != "wk-" {
+			f.t.Fatal("Worker credential must be restricted to the Worker prefix")
+		}
+		if f.failMint {
+			return "", errors.New("Worker token mint failed")
+		}
+	default:
+		f.t.Fatalf("unexpected credential: %s", env)
+	}
+	if ttl != 30*24*3600 || !maps.EqualFunc(actions, want, slices.Equal[[]spritesdk.TokenAction]) {
+		f.t.Fatalf("unexpected lifetime or scope for %s", env)
+	}
+	return token, nil
 }
 
 func (f *flyFixture) serviceAction(_ context.Context, sprite, action, name string) error {
@@ -167,6 +209,19 @@ func (f *flyFixture) exec(_ context.Context, sprite string, input io.Reader, arg
 			return nil, &spritesdk.ExitError{Code: 44}
 		}
 		if args[0] == "/bin/sh" {
+			for _, arg := range args[4:] {
+				key, digest, ok := strings.Cut(arg, "=")
+				if key != sprites.ControlTokenEnv && key != sprites.WorkerReadTokenEnv {
+					continue
+				}
+				want := fmt.Sprintf("%x", sha256.Sum256([]byte(key+"="+f.env[key]+"\x00")))
+				if !ok || digest != want {
+					f.t.Fatal("process verification did not use the expected credential digest")
+				}
+			}
+			if f.failCredentialActivation && f.env[sprites.ControlTokenEnv] == newControlToken {
+				return nil, &spritesdk.ExitError{Code: 1}
+			}
 			break
 		}
 		if slices.Contains(args, "mv") {
@@ -361,12 +416,72 @@ func TestOrchestratorConfigCreatesMissingSweepFile(t *testing.T) {
 	}
 }
 
+func TestRotateCredentials(t *testing.T) {
+	for _, scenario := range []struct {
+		name, wantError          string
+		failMint, failActivation bool
+	}{
+		{name: "success"},
+		{name: "second mint fails", wantError: "Worker token mint failed", failMint: true},
+		{name: "activation fails", wantError: "restored prior router and sweeper settings", failActivation: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			u, f, out := newFixture(t)
+			f.failMint, f.failCredentialActivation = scenario.failMint, scenario.failActivation
+			f.env[sprites.ControlTokenEnv], f.env[sprites.WorkerReadTokenEnv] = oldControlToken, oldWorkerToken
+			sweep := f.sweepConfig()
+			sweep[sprites.ControlTokenEnv], sweep[sprites.WorkerReadTokenEnv] = oldControlToken, oldWorkerToken
+			previousSweep, _ := json.Marshal(sweep)
+			f.files[config.DefaultSweepConfigPath] = previousSweep
+			previousEnv := maps.Clone(f.env)
+
+			err := u.update(t.Context(), "credentials")
+			for _, token := range []string{oldControlToken, oldWorkerToken, newControlToken, newWorkerToken} {
+				if strings.Contains(out.String(), token) || err != nil && strings.Contains(err.Error(), token) {
+					t.Fatal("credential disclosed in output")
+				}
+			}
+			if scenario.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), scenario.wantError) {
+					t.Fatalf("wanted %q, got %v", scenario.wantError, err)
+				}
+				if !maps.Equal(f.env, previousEnv) || !bytes.Equal(f.files[config.DefaultSweepConfigPath], previousSweep) {
+					t.Fatal("failed rotation changed deployed configuration")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			patch := map[string]string{sprites.ControlTokenEnv: newControlToken, sprites.WorkerReadTokenEnv: newWorkerToken}
+			sweep[checkpointKey] = "v7"
+			if !maps.Equal(f.env, patchedEnv(previousEnv, patch)) ||
+				!maps.Equal(f.sweepConfig(), patchedEnv(sweep, patch)) || len(f.installed) != 0 {
+				t.Fatal("rotation did not replace just the credentials and align the sweeper checkpoint")
+			}
+		})
+	}
+}
+
 func TestUpdateCLI(t *testing.T) {
 	t.Setenv("MYLCA_ORG", "")
-	for _, args := range [][]string{{"worker"}, {"orchestrator", "--org", "-other"}, {"orchestrator", "--org", "other", "--upgrade-existing"}, {"worker", "--org", "other", "--timeout", "0s"}, {"worker-config", "--org", "other"}, {"orchestrator-config", "--org", "other"}} {
+	for _, args := range [][]string{
+		{"worker"},
+		{"orchestrator", "--org", "-other"},
+		{"orchestrator", "--org", "other", "--upgrade-existing"},
+		{"worker", "--org", "other", "--timeout", "0s"},
+		{"worker-config", "--org", "other"},
+		{"orchestrator-config", "--org", "other"},
+		{"credentials"},
+		{"credentials", "--org", "other", "--binary", "router"},
+	} {
 		if _, _, err := parseUpdate(args, io.Discard); err == nil {
 			t.Fatalf("accepted invalid arguments: %v", args)
 		}
+	}
+	mode, o, err := parseUpdate([]string{"credentials", "--org", "other", "--orchestrator", testRouter, "--router-service", "receiver", "--template", testTemplate}, io.Discard)
+	if err != nil || mode != "credentials" || o.org != "other" || o.router != testRouter || o.routerService != "receiver" || o.template != testTemplate {
+		t.Fatalf("could not target rotation: %v", err)
 	}
 	if _, _, err := parseUpdate([]string{"worker", "--help"}, io.Discard); !errors.Is(err, flag.ErrHelp) {
 		t.Fatal(err)

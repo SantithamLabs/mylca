@@ -18,7 +18,7 @@ const usage = `Usage: mylca <command> [options]
 
   install  Run the local Fly.io provisioning web application.
   update   Update an existing installation.
-           mylca update <orchestrator|worker|worker-config|orchestrator-config> [options]
+           mylca update <orchestrator|worker|worker-config|orchestrator-config|credentials> [options]
   status   Read the orchestrator's database and report recent events and totals.
 
 For update and status, --org overrides MYLCA_ORG.
