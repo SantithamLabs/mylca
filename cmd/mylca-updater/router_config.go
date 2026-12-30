@@ -1,0 +1,213 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dkh/mylca/internal/config"
+)
+
+func addTuningFlags(fs *flag.FlagSet, values map[string]string) {
+	for _, f := range []struct{ flag, env, help string }{
+		{"max-concurrent-workers", "MAX_CONCURRENT_WORKERS", "maximum simultaneous Worker turns"},
+		{"fly-monthly-budget-cents", "FLY_MONTHLY_BUDGET_CENTS", "monthly Fly usage threshold in USD cents"},
+		{"turn-timeout", "TURN_TIMEOUT", "deadline for new turns (Go duration, e.g. 20m)"},
+		{"default-model", "DEFAULT_MODEL", "Worker catalog alias for new tasks"},
+		{"max-ci-fix-attempts", "MAX_CI_FIX_ATTEMPTS", "consecutive automatic CI repairs before pausing"},
+		{"inactive-worker-ttl", "INACTIVE_WORKER_TTL", "retention for idle Workers (Go duration)"},
+		{"review-coalesce-window", "REVIEW_COALESCE_WINDOW", "buffer for grouping review feedback (Go duration)"},
+	} {
+		fs.Func(f.flag, f.help, func(value string) error {
+			values[f.env] = value
+			return nil
+		})
+	}
+}
+
+func (u *updater) updateTuning(ctx context.Context, router service) error {
+	if _, err := config.LoadFromMap(patchedEnv(router.env, u.o.tuning)); err != nil {
+		return fmt.Errorf("invalid router settings: %w", err)
+	}
+	if model, ok := u.o.tuning["DEFAULT_MODEL"]; ok && model != router.env["DEFAULT_MODEL"] {
+		template, worker, err := u.templateService(ctx, router)
+		if err != nil {
+			return err
+		}
+		file, err := workerConfigPath(worker, "MYLCA_MODELS", "deploy/models.yaml")
+		if err != nil {
+			return err
+		}
+		data, err := u.fly.readConfig(ctx, template, file)
+		if err != nil {
+			return fmt.Errorf("read Worker model catalog: %w", err)
+		}
+		catalog, err := config.ParseCatalog(bytes.NewReader(data))
+		if err != nil {
+			return fmt.Errorf("invalid Worker model catalog: %w", err)
+		}
+		if _, ok := catalog.Models[strings.TrimSpace(model)]; !ok {
+			return fmt.Errorf("default model %q is not in the Worker template catalog; update it first with worker-config", model)
+		}
+	}
+	if err := u.changeRouterConfig(ctx, router, u.o.tuning); err != nil {
+		return err
+	}
+	fmt.Fprintf(u.out, "Updated router and sweeper settings: %s\n", strings.Join(slices.Sorted(maps.Keys(u.o.tuning)), ", "))
+	return nil
+}
+
+func patchedEnv(base, patch map[string]string) map[string]string {
+	result := make(map[string]string, len(base)+len(patch))
+	maps.Copy(result, base)
+	maps.Copy(result, patch)
+	return result
+}
+
+// Use the same path as the installer and glue-router --sweep-once. Preserve
+// settings specific to an existing sweep file while aligning the patched keys
+// and Worker template settings. Never write the webhook secret to that file.
+func nextSweep(raw []byte, router, patch map[string]string) ([]byte, error) {
+	var env map[string]string
+	if raw == nil {
+		env = maps.Clone(router)
+	} else if json.Unmarshal(raw, &env) != nil || env == nil {
+		return nil, errors.New("invalid existing sweeper configuration")
+	}
+	maps.Copy(env, patch)
+	for _, key := range []string{templateKey, checkpointKey} {
+		if value, ok := router[key]; ok {
+			env[key] = value
+		}
+	}
+	delete(env, "GITHUB_WEBHOOK_SECRET")
+	if _, err := config.LoadFromMap(patchedEnv(env, map[string]string{"GITHUB_WEBHOOK_SECRET": router["GITHUB_WEBHOOK_SECRET"]})); err != nil {
+		return nil, fmt.Errorf("invalid sweeper settings: %w", err)
+	}
+	return json.Marshal(env)
+}
+
+func (u *updater) changeRouterConfig(ctx context.Context, original service, patch map[string]string) error {
+	sprite, name := u.o.router, u.o.routerService
+	current, err := u.fly.service(ctx, sprite, name, routerProgram)
+	if err != nil {
+		return err
+	}
+	if current.desired != "running" || !maps.Equal(current.env, original.env) {
+		return errors.New("router configuration changed during update")
+	}
+	for _, value := range current.env {
+		if value == "<redacted>" || value == "[redacted]" || value != "" && strings.Trim(value, "*") == "" {
+			return errors.New("Fly returned a masked router environment; refusing to replace it")
+		}
+	}
+	updated := patchedEnv(current.env, patch)
+	if _, err := config.LoadFromMap(updated); err != nil {
+		return fmt.Errorf("invalid router settings: %w", err)
+	}
+	file := config.DefaultSweepConfigPath
+	oldSweep, err := u.fly.readConfig(ctx, sprite, file)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		oldSweep = nil
+	} else if len(oldSweep) == 0 {
+		return errors.New("invalid empty sweeper configuration")
+	}
+	newSweep, err := nextSweep(oldSweep, updated, patch)
+	if err != nil {
+		return err
+	}
+	rollback := func(cause error, serviceAttempted bool) error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+		defer cancel()
+		var restoreFile error
+		if oldSweep == nil {
+			restoreFile = u.fly.removeConfig(ctx, sprite, file)
+		} else {
+			restoreFile = u.fly.writeConfig(ctx, sprite, file, oldSweep, false, "0600")
+		}
+		var restoreService error
+		if serviceAttempted {
+			restoreService = u.applyRouterEnv(ctx, current, current.env, patch)
+		}
+		if restoreErr := errors.Join(restoreFile, restoreService); restoreErr != nil {
+			return errors.Join(cause, fmt.Errorf("restore prior router and sweeper configuration: %w", restoreErr))
+		}
+		return fmt.Errorf("configuration update failed; restored prior router and sweeper settings: %w", cause)
+	}
+	if err := u.fly.writeConfig(ctx, sprite, file, newSweep, false, "0600"); err != nil {
+		return rollback(err, false)
+	}
+	got, err := u.fly.readConfig(ctx, sprite, file)
+	if err != nil {
+		return rollback(err, false)
+	}
+	if !bytes.Equal(got, newSweep) {
+		return rollback(errors.New("sweeper configuration did not match on readback"), false)
+	}
+	if !maps.Equal(current.env, updated) {
+		if err := u.applyRouterEnv(ctx, current, updated, patch); err != nil {
+			return rollback(err, true)
+		}
+	}
+	return nil
+}
+
+func (u *updater) applyRouterEnv(ctx context.Context, original service, env, keys map[string]string) error {
+	sprite, name := u.o.router, u.o.routerService
+	if err := u.fly.setEnv(ctx, sprite, name, original, env); err != nil {
+		return err
+	}
+	if err := u.fly.probe(ctx, sprite, original.port, "/healthz", "204"); err != nil {
+		return err
+	}
+	updated, err := u.fly.service(ctx, sprite, name, routerProgram)
+	if err != nil {
+		return err
+	}
+	if !maps.Equal(updated.env, env) || updated.exposure != original.exposure {
+		return errors.New("router service did not retain the expected environment and exposure")
+	}
+	// Check the running process, not only the control-plane definition. Only
+	// non-secret tuning keys and the checkpoint ID can reach this command.
+	const checkProcess = `program=$1; shift
+i=0
+while [ "$i" -lt 15 ]; do
+  for pid in $(pgrep -x -- "$program"); do
+    p=/proc/$pid
+    [ -r "$p/environ" ] || continue
+    if grep -zFxq -- '--sweep-once' "$p/cmdline" 2>/dev/null; then continue; fi
+    ok=1
+    for entry do
+      case "$entry" in
+        *=*) grep -zFxq -- "$entry" "$p/environ" 2>/dev/null || ok=0;;
+        *) grep -zq -- "^$entry=" "$p/environ" 2>/dev/null && ok=0;;
+      esac
+    done
+    [ "$ok" -ne 1 ] || exit 0
+  done
+  i=$((i + 1)); sleep 1
+done
+exit 1`
+	args := []string{"/bin/sh", "-c", checkProcess, "mylca-updater", path.Base(original.executable)}
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		arg := key
+		if value, ok := env[key]; ok {
+			arg += "=" + value
+		}
+		args = append(args, arg)
+	}
+	_, err = u.fly.exec(ctx, sprite, nil, args...)
+	return flyError(ctx, "verify running router configuration", err)
+}

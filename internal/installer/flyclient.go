@@ -56,6 +56,8 @@ type FlyClientOptions struct {
 	SpritesBaseURL   string
 	HTTPClient       *http.Client
 	MintSpritesToken func(ctx context.Context, orgSlug string) (string, error)
+	// DisableSpritesTokenMinting uses only Token and never invokes flyctl as a fallback.
+	DisableSpritesTokenMinting bool
 }
 
 // FlyClient wraps the pinned sprites-go/v2 SDK alongside small typed HTTP
@@ -120,7 +122,7 @@ func NewFlyClient(opts FlyClientOptions) (*FlyClient, error) {
 	)
 
 	mintFn := opts.MintSpritesToken
-	if mintFn == nil && spritesBase == DefaultSpritesBaseURL {
+	if mintFn == nil && !opts.DisableSpritesTokenMinting && spritesBase == DefaultSpritesBaseURL {
 		mintFn = defaultMintSpritesToken(token)
 	}
 

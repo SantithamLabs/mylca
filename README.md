@@ -215,3 +215,30 @@ export FLY_API_TOKEN="$(fly tokens create org --org ORG --expiry 1h)"
 ```
 
 Keep the `FlyV1 ` prefix when pasting a token into the UI. The installer binds strictly to `127.0.0.1` (default port `8090`), prints the local URL and opens your browser automatically. Pass `--port 0` to pick an available port or `--no-open` to suppress launching the browser. It validates configuration against `internal/config`, runs a read-only preflight check, streams redacted provisioning progress over Server-Sent Events and smoke-tests the deployment with a disposable Worker before printing the GitHub organization webhook handoff summary.
+
+## Update an existing Fly.io installation
+
+Set `FLY_API_TOKEN` to a token with management access to the target Sprites. The updater talks directly to the Sprites SDK; it does not read `~/.fly/config.yml` or invoke the Fly CLI. If you need to create a token, you can use `fly tokens create sprites` once:
+
+```sh
+export FLY_API_TOKEN="$(fly tokens create sprites --org YOUR_FLY_ORG --name mylca-updater)"
+go run ./cmd/mylca-updater orchestrator --org YOUR_FLY_ORG
+go run ./cmd/mylca-updater worker --org YOUR_FLY_ORG
+```
+
+Both commands build for the target Sprite's architecture. Pass `--source` for a different checkout or `--binary` for a prebuilt Linux executable. Use `--orchestrator`, `--router-service`, and `--worker-service` for nondefault names; the Worker template is read from the router, and `--template` can assert the expected name. See each subcommand's `--help` for flags.
+
+`orchestrator` replaces the router executable and restarts its service without replacing the database or service configuration. Back up state separately before deploying a binary with a schema migration; executable rollback does not restore the database.
+
+`worker` updates the existing template's sidecar, cold-boots it, checks both services, and activates the new checkpoint in both the router and the daily sweeper. It leaves models, prompts, tools, Connectors and existing Workers unchanged. With `--upgrade-existing`, it also updates idle Workers tracked in that orchestrator's database. That option requires `sqlite3` on the router and pauses webhook intake and scheduled sweeps for the upgrade. Don't run manual sweeps or another updater at the same time. Busy Workers are skipped; rerun when they are idle. Review GitHub webhook deliveries for failures during the maintenance window.
+
+To change configuration without rebuilding either binary:
+
+```sh
+go run ./cmd/mylca-updater worker-config --org YOUR_FLY_ORG --models deploy/models.yaml --prompts deploy/prompts
+go run ./cmd/mylca-updater orchestrator-config --org YOUR_FLY_ORG --turn-timeout 30m --max-concurrent-workers 3
+```
+
+`worker-config` takes either input or both and activates a new checkpoint for future Workers. Existing Workers keep their prompts and models. Keep the current default alias and aliases used by live tasks in the replacement catalog. To change the default, first add the new alias with `worker-config`, then select it with `orchestrator-config --default-model ALIAS`.
+
+`orchestrator-config` changes only the supplied tuning flags and keeps the sweeper in sync. The updater restores the prior router and sweeper settings if activation fails. If a previous rollout left an old Worker checkpoint in the sweeper file, either configuration rollout brings it back in sync with the router.

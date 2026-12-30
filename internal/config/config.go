@@ -23,6 +23,11 @@ const (
 	DefaultSweepConfigPath      = "/var/lib/orchestrator/sweep.json"
 )
 
+// PromptFilenames lists the deployment-owned templates required by each Worker.
+func PromptFilenames() [5]string {
+	return [5]string{"code.md", "output.md", "reply.md", "review.md", "shared.md"}
+}
+
 type Config struct {
 	GitHubWebhookSecret  string
 	GitHubOrgID          int64

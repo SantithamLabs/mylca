@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dkh/mylca/internal/config"
 	spritesdk "github.com/superfly/sprites-go/v2"
 )
 
@@ -236,7 +237,7 @@ func provisionTemplateStep(execFn SpriteExecFunc) StepSpec {
 			}
 			rs.Logf("uploaded /etc/mylca/models.yaml (%d bytes)", len(cfg.ModelsYAML))
 
-			for _, name := range []string{"code.md", "output.md", "reply.md", "review.md", "shared.md"} {
+			for _, name := range config.PromptFilenames() {
 				data, err := os.ReadFile(filepath.Join(cfg.Raw.PromptsDir, name))
 				if err != nil {
 					return fmt.Errorf("read prompt %s: %w", name, err)
