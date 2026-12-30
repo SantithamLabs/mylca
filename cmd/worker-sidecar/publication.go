@@ -9,11 +9,14 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/dkh/mylca/internal/credentialtext"
 	"github.com/dkh/mylca/internal/github"
 	"github.com/dkh/mylca/internal/gitwork"
 )
 
 const publicationFile = "publication.json"
+
+var errUnsafeSummary = errors.New("agent summary contains credential-like content")
 
 type githubPublisher struct{ root string }
 
@@ -66,10 +69,8 @@ func (p githubPublisher) plan(ctx context.Context, turn dispatch, progress turnP
 	if dec.Decode(&a) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(a.Summary) == "" || len(a.Summary) > 60000 || strings.Contains(a.Summary, "<!-- mylca-turn:") {
 		return plan, github.Denied("invalid agent output")
 	}
-	for _, pattern := range secretPatterns {
-		if pattern.MatchString(a.Summary) {
-			return plan, github.Denied("unsafe summary")
-		}
+	if credentialtext.Contains(a.Summary) {
+		return plan, errUnsafeSummary
 	}
 	repair := len(turn.Event.CIFailures) > 0
 	if repair && (a.Outcome == "NO_CHANGES" || a.Outcome == "PUSHED" && len(a.Checks) == 0) {
@@ -121,6 +122,9 @@ func (plan publication) result(turn dispatch, id int64) (json.RawMessage, error)
 
 func (p githubPublisher) Publish(ctx context.Context, turn dispatch, a *github.WorkerAccess, progress turnProgress) (json.RawMessage, error) {
 	raw, err := p.publish(ctx, turn, a, progress)
+	if errors.Is(err, errUnsafeSummary) {
+		return failedExecution(turn, resultStatusFailed, errUnsafeSummary.Error(), progress)
+	}
 	var denied github.Denied
 	if errors.As(err, &denied) || errors.Is(err, gitwork.ErrStale) {
 		return failedExecution(turn, resultStatusFailed, "invalid output or GitHub target changed", progress)

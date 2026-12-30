@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/dkh/mylca/internal/credentialtext"
 )
 
 const (
@@ -22,17 +24,7 @@ const (
 	resultStatusCancelled = "CANCELLED"
 )
 
-var (
-	commitSHAPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	secretPatterns   = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)\b(bearer|basic)\s+[a-z0-9._~+/=-]{8,}`),
-		regexp.MustCompile(`\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{10,}\b`),
-		regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{10,}\b`),
-		regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{12,}\b`),
-		regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{16,}\b`),
-		regexp.MustCompile(`-----BEGIN [A-Z ]+PRIVATE KEY-----`),
-	}
-)
+var commitSHAPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // turnResult is the compact, validated outcome published atomically to
 // /workspace/.turns/{turn_id}/result.json and served via GET .../result.
@@ -222,10 +214,8 @@ func validateCompactText(field, value string, required bool) error {
 			return errors.New(field + " contains control characters")
 		}
 	}
-	for _, pat := range secretPatterns {
-		if pat.MatchString(value) {
-			return errors.New(field + " contains credential-like content")
-		}
+	if credentialtext.Contains(value) {
+		return errors.New(field + " contains credential-like content")
 	}
 	return nil
 }

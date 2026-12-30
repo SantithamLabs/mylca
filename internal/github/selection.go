@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"net/http"
 	"strings"
 
 	"github.com/dkh/mylca/internal/config"
@@ -66,7 +67,15 @@ func (api *API) canSelectModel(ctx context.Context, repo Repository, author *Use
 	if author == nil || author.ID <= 0 || !validPart(author.Login) {
 		return false
 	}
-	grant, _, err := api.client.Repositories.GetPermissionLevel(ctx, repo.Owner, repo.Name, author.Login)
+	grant, resp, err := api.client.Repositories.GetPermissionLevel(ctx, repo.Owner, repo.Name, author.Login)
+	if err != nil && resp != nil && resp.StatusCode == http.StatusForbidden {
+		// GitHub can require push access to inspect someone else's repository
+		// role. An active organization owner has admin access to its repositories.
+		member, _, err := api.client.Organizations.GetOrgMembership(ctx, author.Login, repo.Owner)
+		return err == nil && member.GetState() == "active" && member.GetRole() == "admin" &&
+			member.GetOrganization().GetID() == api.orgID && member.GetUser().GetID() == author.ID &&
+			strings.EqualFold(member.GetUser().GetLogin(), author.Login)
+	}
 	if err != nil || grant.GetUser().GetID() != author.ID || !strings.EqualFold(grant.GetUser().GetLogin(), author.Login) {
 		return false
 	}

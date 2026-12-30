@@ -78,4 +78,30 @@ func TestSelectModelFromAssignedIssue(t *testing.T) {
 			}
 		})
 	}
+
+	set("/repos/org/repo/issues/3", `{"number":3,"state":"open","body":"/model chosen","user":{"id":10,"login":"alice"},"assignees":[{"id":99,"login":"helper-bot"}]}`)
+	g.userRoutes["/v1/gateway/oauth-v1/repos/org/repo/collaborators/alice/permission"] = fakeResponse{status: 403, body: `{"message":"Must have push access"}`}
+	e := Event{RepoID: 1, ForkRepoID: 2, BaseRef: "main", IssueNumber: 3, EventType: "issues", Action: "assigned"}
+	target, err := a.API.LoadTurn(t.Context(), "CODE", e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, state, role string
+		orgID, userID     int
+		want              string
+	}{
+		{"active owner", "active", "admin", 42, 10, "chosen"},
+		{"regular member", "active", "member", 42, 10, "default"},
+		{"pending owner", "pending", "admin", 42, 10, "default"},
+		{"different organization", "active", "admin", 43, 10, "default"},
+		{"different user", "active", "admin", 42, 11, "default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set("/orgs/org/memberships/alice", fmt.Sprintf(`{"state":%q,"role":%q,"organization":{"id":%d},"user":{"id":%d,"login":"alice"}}`, tc.state, tc.role, tc.orgID, tc.userID))
+			if got := a.API.SelectModel(t.Context(), c, "", target, e); got != tc.want {
+				t.Fatalf("selected %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

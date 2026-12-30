@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dkh/mylca/internal/credentialtext"
 	"github.com/dkh/mylca/internal/github"
 )
 
@@ -29,14 +30,6 @@ var (
 	turnIDPattern    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 	modelPattern     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$`)
 	commitSHAPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	secretPatterns   = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)\b(bearer|basic)\s+[a-z0-9._~+/=-]{8,}`),
-		regexp.MustCompile(`\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{10,}\b`),
-		regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{10,}\b`),
-		regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{12,}\b`),
-		regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{16,}\b`),
-		regexp.MustCompile(`-----BEGIN [A-Z ]+PRIVATE KEY-----`),
-	}
 )
 
 // ValidTurnID reports whether id matches the Worker sidecar's turn_id syntax.
@@ -311,10 +304,8 @@ func validateCompactText(field, value string, required bool) error {
 			return errors.New(field + " contains control characters")
 		}
 	}
-	for _, pat := range secretPatterns {
-		if pat.MatchString(value) {
-			return errors.New(field + " contains credential-like content")
-		}
+	if credentialtext.Contains(value) {
+		return errors.New(field + " contains credential-like content")
 	}
 	return nil
 }
