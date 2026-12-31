@@ -16,8 +16,11 @@ func (s *Session) Candidate(ctx context.Context, input string) (string, error) {
 	dir := filepath.Join(filepath.Dir(s.dir), "project", ".git")
 	head, err := os.ReadFile(filepath.Join(dir, "HEAD"))
 	id := strings.TrimSpace(string(head))
-	if err != nil || !sha.MatchString(id) || !sha.MatchString(input) || id == input {
+	if err != nil || len(id) != len(input) || !ValidObjectID(id) || id == input {
 		return "", ErrStale
+	}
+	if err = s.initFor(ctx, input); err != nil {
+		return "", err
 	}
 	s.objects = filepath.Join(dir, "objects")
 	if _, err = s.git(ctx, "merge-base", "--is-ancestor", input, id); err != nil {
@@ -34,12 +37,16 @@ func (s *Session) readRef(ctx context.Context, repo github.Repository, ref strin
 	if _, err = s.git(ctx, "check-ref-format", ref); err != nil {
 		return "", err
 	}
+	return s.lsRemote(ctx, remote, ref)
+}
+
+func (s *Session) lsRemote(ctx context.Context, remote, ref string) (string, error) {
 	out, err := s.git(ctx, "ls-remote", "--refs", remote, ref)
 	if err != nil || out == "" {
 		return "", err
 	}
 	fields := strings.Fields(out)
-	if len(fields) != 2 || fields[1] != ref || !sha.MatchString(fields[0]) {
+	if len(fields) != 2 || fields[1] != ref || !ValidObjectID(fields[0]) {
 		return "", errors.New("unexpected Git ref")
 	}
 	return fields[0], nil
@@ -100,7 +107,7 @@ func (s *Session) Push(ctx context.Context, t github.TurnContext, e github.Event
 	}
 	ref := "refs/heads/" + t.Branch
 	if old == "" {
-		old = strings.Repeat("0", 40)
+		old = strings.Repeat("0", len(id))
 	}
 	hook := "#!/bin/sh\nread -r src new dst old || exit 1\n[ \"$new $dst $old\" = '" + id + " " + ref + " " + old + "' ] || exit 1\n! read -r extra\n"
 	if err = os.WriteFile(filepath.Join(s.dir, "pre-push"), []byte(hook), 0700); err != nil {

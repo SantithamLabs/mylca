@@ -14,7 +14,7 @@ func targets() (github.TurnContext, github.Event) {
 }
 func session(t *testing.T, dir, url string) *Session {
 	t.Helper()
-	s, err := New(t.Context(), dir, url)
+	s, err := New(dir, url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,9 +22,9 @@ func session(t *testing.T, dir, url string) *Session {
 	return s
 }
 func TestFetch(t *testing.T) {
-	server := testgit.New(t, nil)
+	server := testgit.New(t, "sha1", nil)
 	dir := t.TempDir()
-	if _, err := New(t.Context(), dir, ""); err == nil {
+	if _, err := New(dir, ""); err == nil {
 		t.Fatal("missing connector")
 	}
 	target, e := targets()
@@ -56,7 +56,7 @@ func TestFetch(t *testing.T) {
 }
 
 func TestInstall(t *testing.T) {
-	server := testgit.New(t, nil)
+	server := testgit.New(t, "sha1", nil)
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
 	ctx := t.Context()

@@ -14,6 +14,7 @@ import (
 
 	"github.com/dkh/mylca/internal/credentialtext"
 	"github.com/dkh/mylca/internal/github"
+	"github.com/dkh/mylca/internal/gitwork"
 )
 
 const (
@@ -27,9 +28,8 @@ const (
 )
 
 var (
-	turnIDPattern    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
-	modelPattern     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$`)
-	commitSHAPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	turnIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+	modelPattern  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$`)
 )
 
 // ValidTurnID reports whether id matches the Worker sidecar's turn_id syntax.
@@ -210,8 +210,8 @@ func ValidateTurnResult(expectedTurnID, expectedMode string, res TurnResult) err
 			if res.PRNumber <= 0 {
 				return errors.New("CODE PUSHED outcome requires pr_number")
 			}
-			if !commitSHAPattern.MatchString(res.PushedSHA) {
-				return errors.New("CODE PUSHED outcome requires 40-char lowercase hex pushed_sha")
+			if !gitwork.ValidObjectID(res.PushedSHA) {
+				return errors.New("CODE PUSHED outcome requires a full lowercase hex Git object ID in pushed_sha")
 			}
 		case "SKIPPED":
 			if res.CIRepairRan || res.PRNumber <= 0 || res.PushedSHA != "" || res.CommentID != 0 || res.Reason == "" {

@@ -8,10 +8,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/dkh/mylca/internal/credentialtext"
+	"github.com/dkh/mylca/internal/gitwork"
 )
 
 const (
@@ -23,8 +23,6 @@ const (
 	resultStatusTimedOut  = "TIMED_OUT"
 	resultStatusCancelled = "CANCELLED"
 )
-
-var commitSHAPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // turnResult is the compact, validated outcome published atomically to
 // /workspace/.turns/{turn_id}/result.json and served via GET .../result.
@@ -120,8 +118,8 @@ func validateTurnResult(turn dispatch, res turnResult) error {
 			if res.PRNumber <= 0 {
 				return errors.New("CODE PUSHED outcome requires pr_number")
 			}
-			if !commitSHAPattern.MatchString(res.PushedSHA) {
-				return errors.New("CODE PUSHED outcome requires 40-char lowercase hex pushed_sha")
+			if !gitwork.ValidObjectID(res.PushedSHA) {
+				return errors.New("CODE PUSHED outcome requires a full lowercase hex Git object ID in pushed_sha")
 			}
 		case "SKIPPED":
 			if res.CIRepairRan || res.PRNumber <= 0 || res.PushedSHA != "" || res.CommentID != 0 || res.Reason == "" {

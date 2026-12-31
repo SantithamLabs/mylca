@@ -86,7 +86,7 @@ func (w workspaceManager) prepare(ctx context.Context, turn dispatch, a *github.
 			return err
 		}
 	}
-	repo, err := gitwork.New(ctx, w.root, a.GitBaseURL)
+	repo, err := gitwork.New(w.root, a.GitBaseURL)
 	if err != nil {
 		return err
 	}

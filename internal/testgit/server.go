@@ -28,15 +28,15 @@ func Git(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func New(t *testing.T, wrap func(http.Handler) http.Handler) *Server {
+func New(t *testing.T, format string, wrap func(http.Handler) http.Handler) *Server {
 	t.Helper()
 	dir := t.TempDir()
 	s := &Server{Up: filepath.Join(dir, "org/renamed.git"), Fork: filepath.Join(dir, "bot/fork.git")}
 	for _, repo := range []string{s.Up, s.Fork} {
-		Git(t, dir, "init", "--bare", "--object-format=sha1", "--template=", repo)
+		Git(t, dir, "init", "--bare", "--object-format="+format, "--template=", repo)
 		Git(t, repo, "config", "http.receivepack", "true")
 	}
-	Git(t, dir, "init", "--object-format=sha1", "--template=", "-b", "main")
+	Git(t, dir, "init", "--object-format="+format, "--template=", "-b", "main")
 	commit := func(file string) string {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(file), 0600); err != nil {
 			t.Fatal(err)

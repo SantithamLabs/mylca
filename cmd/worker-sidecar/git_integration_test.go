@@ -22,6 +22,7 @@ import (
 	"github.com/dkh/mylca/internal/github"
 	"github.com/dkh/mylca/internal/gitwork"
 	"github.com/dkh/mylca/internal/lease"
+	sidecarapi "github.com/dkh/mylca/internal/sidecar"
 	"github.com/dkh/mylca/internal/testgit"
 	"github.com/dkh/mylca/internal/testgithub"
 )
@@ -50,7 +51,7 @@ func (f *workerFixture) clean(b []byte) {
 	}
 }
 
-func newWorkerFixture(t *testing.T) *workerFixture {
+func newWorkerFixture(t *testing.T, format string) *workerFixture {
 	f := &workerFixture{t: t, root: t.TempDir(), token: "ghp_syntheticGatewayOnly012345", prBase: "main"}
 	f.basic = base64.StdEncoding.EncodeToString([]byte("bot:" + f.token))
 	// Record the arguments seen by Git itself, including subprocesses.
@@ -65,7 +66,7 @@ func newWorkerFixture(t *testing.T) *workerFixture {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	f.git = testgit.New(t, func(next http.Handler) http.Handler {
+	f.git = testgit.New(t, format, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "" {
 				t.Error("guest Git authorization")
@@ -356,8 +357,11 @@ func (f *workerFixture) run(id, mode, outcome string, e github.Event, change fun
 		t.Fatal(err)
 	}
 	project := filepath.Join(f.root, "project")
-	if mode == "REVIEW" && (!strings.Contains(progress.ReviewDiff, "+human") || strings.Contains(progress.ReviewDiff, "upstream")) {
-		t.Fatal("invalid merge-base diff")
+	if mode == "REVIEW" {
+		prompt, err := buildPrompt(f.root, "../../deploy/prompts", turn, progress)
+		if err != nil || !strings.Contains(prompt, f.git.Human) || !strings.Contains(prompt, "+human") || strings.Contains(progress.ReviewDiff, "upstream") {
+			t.Fatalf("invalid review prompt: %v", err)
+		}
 	}
 	if mode != "CODE" && progress.InputHeadSHA != f.git.Human {
 		t.Fatal("wrong PR checkout")
@@ -434,6 +438,9 @@ func (f *workerFixture) run(id, mode, outcome string, e github.Event, change fun
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := sidecarapi.DecodeAndValidateResult(turn.TurnID, mode, result); err != nil {
+		t.Fatalf("orchestrator rejected Worker result: %v", err)
+	}
 	if f.writes == before {
 		if err = writeFileAtomic(filepath.Join(dir, resultFileName), result); err != nil {
 			t.Fatal(err)
@@ -464,7 +471,7 @@ func (f *workerFixture) run(id, mode, outcome string, e github.Event, change fun
 }
 
 func TestFreshWorkerHydratesRetargetedPR(t *testing.T) {
-	f := newWorkerFixture(t)
+	f := newWorkerFixture(t, "sha1")
 	f.prBase = "release"
 	testgit.Git(t, f.git.Up, "update-ref", "refs/heads/release", f.git.Main)
 	testgit.Git(t, f.git.Fork, "update-ref", forkRef, f.git.Main)
@@ -485,7 +492,13 @@ func TestFreshWorkerHydratesRetargetedPR(t *testing.T) {
 }
 
 func TestWorkerGitPublication(t *testing.T) {
-	f := newWorkerFixture(t)
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) { testWorkerGitPublication(t, format) })
+	}
+}
+
+func testWorkerGitPublication(t *testing.T, format string) {
+	f := newWorkerFixture(t, format)
 	testgit.Git(t, f.git.Fork, "update-ref", "-d", forkRef)
 	f.dropPush.Store(true)
 	e := github.Event{ForkRepoID: 2, IssueNumber: 7}
@@ -533,7 +546,7 @@ func TestWorkerGitPublication(t *testing.T) {
 }
 
 func TestWorkerGitReviewRequestDenied(t *testing.T) {
-	f := newWorkerFixture(t)
+	f := newWorkerFixture(t, "sha1")
 	f.denyReview = true
 	testgit.Git(t, f.git.Fork, "update-ref", "-d", forkRef)
 	res := f.run("initial", "CODE", "PUSHED", github.Event{ForkRepoID: 2, IssueNumber: 7}, nil)
@@ -543,7 +556,13 @@ func TestWorkerGitReviewRequestDenied(t *testing.T) {
 }
 
 func TestWorkerGitHumanPR(t *testing.T) {
-	f := newWorkerFixture(t)
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) { testWorkerGitHumanPR(t, format) })
+	}
+}
+
+func testWorkerGitHumanPR(t *testing.T, format string) {
+	f := newWorkerFixture(t, format)
 	f.public = true
 	e := github.Event{PRNumber: 8, EventType: "pull_request", Action: "review_requested", RequestedReviewer: &github.User{Login: "bot"}}
 	if r := f.run("moved", "REVIEW", "COMMENT", e, func() { f.moved = true }); r.Status != resultStatusFailed {
@@ -572,7 +591,7 @@ func TestWorkerGitHumanPR(t *testing.T) {
 }
 
 func TestWorkerRevokedAfterPush(t *testing.T) {
-	f := newWorkerFixture(t)
+	f := newWorkerFixture(t, "sha1")
 	testgit.Git(t, f.git.Fork, "update-ref", "-d", forkRef)
 	f.revokeAfterPush.Store(true)
 	r := f.run("revoked", "CODE", "PUSHED", github.Event{IssueNumber: 7, ForkRepoID: 2}, nil)
@@ -582,14 +601,14 @@ func TestWorkerRevokedAfterPush(t *testing.T) {
 }
 
 func TestWorkerRejectedCreation(t *testing.T) {
-	f := newWorkerFixture(t)
+	f := newWorkerFixture(t, "sha1")
 	testgit.Git(t, f.git.Fork, "update-ref", "-d", forkRef)
 	f.reject.Store(true)
 	r := f.run("too-large", "CODE", "PUSHED", github.Event{IssueNumber: 7, ForkRepoID: 2}, nil)
 	if r.Outcome != "BLOCKED" || r.PushedSHA != "" || f.pushes.Load() != 1 || f.prBody != "" || testgit.Git(t, f.git.Fork, "branch", "--list", "mylca/issue-7") != "" {
 		t.Fatal(r)
 	}
-	repo, err := gitwork.New(t.Context(), f.root, f.access().GitBaseURL)
+	repo, err := gitwork.New(f.root, f.access().GitBaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,7 +622,7 @@ func TestWorkerRejectedCreation(t *testing.T) {
 }
 
 func TestWorkerGitRepair(t *testing.T) {
-	f := newWorkerFixture(t)
+	f := newWorkerFixture(t, "sha1")
 	f.prBody = "initial"
 	e := github.Event{EventType: "workflow_run", Action: "completed", ForkRepoID: 2, IssueNumber: 7, PRNumber: 9,
 		WorkflowRun: &github.WorkflowRun{HeadRepoID: 2, HeadSHA: f.head(), HeadBranch: "mylca/issue-7"},
@@ -624,7 +643,7 @@ func TestWorkerGitRepair(t *testing.T) {
 
 func TestWorkerPauseNotice(t *testing.T) {
 	for _, closed := range []bool{false, true} {
-		f := newWorkerFixture(t)
+		f := newWorkerFixture(t, "sha1")
 		f.closed = closed
 		turn := dispatch{TurnID: "notice", Mode: "NOTICE", DeadlineAt: time.Now().Add(time.Minute), Event: github.Event{
 			DeliveryID: "pause", EventType: "ci", Action: "paused", RepoID: 1, RepoFullName: "org/renamed", IssueNumber: 7,

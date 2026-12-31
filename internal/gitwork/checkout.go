@@ -10,12 +10,12 @@ import (
 // Install replaces only project. The caller owns the workspace lock and
 // must confirm durable prior output and tool exit before installation.
 func (s *Session) Install(ctx context.Context, p Pin, authorName, authorEmail string) (string, error) {
-	if !sha.MatchString(p.InputHeadSHA) {
+	if !s.validID(p.InputHeadSHA) {
 		return "", ErrStale
 	}
 	var diff string
 	if p.BaseSHA != "" {
-		if !sha.MatchString(p.BaseSHA) {
+		if !s.validID(p.BaseSHA) {
 			return "", ErrStale
 		}
 		base, err := s.git(ctx, "merge-base", p.BaseSHA, p.InputHeadSHA)

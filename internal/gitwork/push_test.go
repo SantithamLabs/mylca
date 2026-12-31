@@ -12,7 +12,7 @@ import (
 func TestGuardedPush(t *testing.T) {
 	var reject atomic.Bool
 	var posts atomic.Int32
-	server := testgit.New(t, func(h http.Handler) http.Handler {
+	server := testgit.New(t, "sha1", func(h http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == "POST" && filepath.Base(r.URL.Path) == "git-receive-pack" {
 				posts.Add(1)

@@ -138,10 +138,10 @@ func (p githubPublisher) publish(ctx context.Context, turn dispatch, a *github.W
 	if turn.Mode == "NOTICE" {
 		return p.notice(ctx, turn, a.API)
 	}
-	if progress.Target == nil || !commitSHAPattern.MatchString(progress.InputHeadSHA) {
+	if progress.Target == nil || !gitwork.ValidObjectID(progress.InputHeadSHA) {
 		return nil, github.Denied("missing input")
 	}
-	repo, err := gitwork.New(ctx, p.root, a.GitBaseURL)
+	repo, err := gitwork.New(p.root, a.GitBaseURL)
 	if err != nil {
 		return nil, err
 	}

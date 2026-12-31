@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dkh/mylca/internal/github"
+	"github.com/dkh/mylca/internal/gitwork"
 )
 
 func toolchain(project string) (string, error) {
@@ -41,7 +42,7 @@ type promptData struct {
 }
 
 func buildPrompt(root, dir string, turn dispatch, p turnProgress) (string, error) {
-	if p.Target == nil || !commitSHAPattern.MatchString(p.InputHeadSHA) {
+	if p.Target == nil || !gitwork.ValidObjectID(p.InputHeadSHA) {
 		return "", errors.New("missing pinned context")
 	}
 	project := filepath.Join(root, "project")
