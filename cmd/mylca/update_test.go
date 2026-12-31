@@ -362,6 +362,7 @@ func TestOrchestratorConfigCreatesMissingSweepFile(t *testing.T) {
 }
 
 func TestUpdateCLI(t *testing.T) {
+	t.Setenv("MYLCA_ORG", "")
 	for _, args := range [][]string{{"worker"}, {"orchestrator", "--org", "-other"}, {"orchestrator", "--org", "other", "--upgrade-existing"}, {"worker", "--org", "other", "--timeout", "0s"}, {"worker-config", "--org", "other"}, {"orchestrator-config", "--org", "other"}} {
 		if _, _, err := parseUpdate(args, io.Discard); err == nil {
 			t.Fatalf("accepted invalid arguments: %v", args)

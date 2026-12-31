@@ -21,8 +21,15 @@ const usage = `Usage: mylca <command> [options]
            mylca update <orchestrator|worker|worker-config|orchestrator-config> [options]
   status   Read the orchestrator's database and report recent events and totals.
 
+For update and status, --org overrides MYLCA_ORG.
 Run "mylca <command> --help" for command options. Authentication: FLY_API_TOKEN.
 `
+
+var errOrgRequired = errors.New("set --org or MYLCA_ORG")
+
+func addOrgFlag(fs *flag.FlagSet, org *string) {
+	fs.StringVar(org, "org", os.Getenv("MYLCA_ORG"), "Fly organization slug (or set MYLCA_ORG)")
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

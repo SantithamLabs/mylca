@@ -29,6 +29,7 @@ const updateUsage = `Usage: mylca update <orchestrator|worker|worker-config|orch
   worker-config        Update the Worker template's prompts and/or model catalog.
   orchestrator-config  Update runtime tuning for the router and daily sweeper.
 
+--org overrides MYLCA_ORG for each update target.
 Use mylca update <command> --help for options. Authentication: FLY_API_TOKEN.
 `
 
@@ -56,7 +57,7 @@ func parseUpdate(args []string, out io.Writer) (string, options, error) {
 	}
 	fs := flag.NewFlagSet("mylca update "+mode, flag.ContinueOnError)
 	fs.SetOutput(out)
-	fs.StringVar(&o.org, "org", "", "Fly organization slug (required)")
+	addOrgFlag(fs, &o.org)
 	fs.StringVar(&o.router, "orchestrator", "orchestrator", "orchestrator Sprite name")
 	fs.StringVar(&o.routerService, "router-service", "webhook", "orchestrator router service name")
 	fs.DurationVar(&o.timeout, "timeout", 15*time.Minute, "overall rollout timeout")
@@ -82,7 +83,7 @@ func parseUpdate(args []string, out io.Writer) (string, options, error) {
 		return "", o, err
 	}
 	if o.org == "" {
-		return "", o, errors.New("--org is required")
+		return "", o, errOrgRequired
 	}
 	for _, name := range []string{o.org, o.router, o.routerService, o.template, o.workerService} {
 		if name != "" && !slug.MatchString(name) {

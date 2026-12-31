@@ -197,6 +197,7 @@ func TestStatusSurfacesRouterFailure(t *testing.T) {
 }
 
 func TestStatusCLI(t *testing.T) {
+	t.Setenv("MYLCA_ORG", "")
 	for _, args := range [][]string{
 		{},
 		{"--org", "-bad"},

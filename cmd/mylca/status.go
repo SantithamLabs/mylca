@@ -38,7 +38,7 @@ type statusOptions struct {
 
 const statusUsage = `Usage: mylca status [options]
 
-  --org               Fly organization slug (required)
+  --org               Fly organization slug (defaults to MYLCA_ORG)
   --orchestrator      orchestrator Sprite name (default "orchestrator")
   --router-service    orchestrator router service name (default "webhook")
   --limit             number of recent turns to print (default 10)
@@ -54,7 +54,7 @@ func parseStatus(args []string, out io.Writer) (statusOptions, error) {
 	fs := flag.NewFlagSet("mylca status", flag.ContinueOnError)
 	fs.SetOutput(out)
 	fs.Usage = func() { fmt.Fprint(out, statusUsage) }
-	fs.StringVar(&o.org, "org", "", "Fly organization slug (required)")
+	addOrgFlag(fs, &o.org)
 	fs.StringVar(&o.orchestrator, "orchestrator", "orchestrator", "orchestrator Sprite name")
 	fs.StringVar(&o.routerService, "router-service", "webhook", "orchestrator router service name")
 	fs.IntVar(&o.limit, "limit", 10, "number of recent turns to print")
@@ -64,7 +64,7 @@ func parseStatus(args []string, out io.Writer) (statusOptions, error) {
 		return o, err
 	}
 	if o.org == "" {
-		return o, errors.New("--org is required")
+		return o, errOrgRequired
 	}
 	for _, name := range []string{o.org, o.orchestrator, o.routerService} {
 		if !slug.MatchString(name) {

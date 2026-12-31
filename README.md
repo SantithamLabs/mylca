@@ -217,6 +217,8 @@ Keep the `FlyV1 ` prefix when pasting a token into the UI. The installer binds s
 
 ## Update an existing Fly.io installation
 
+Set `MYLCA_ORG` to use the same Fly organization for `mylca status` and any `mylca update` target. An explicit `--org` overrides it for that invocation.
+
 Set `FLY_API_TOKEN` to a token with management access to the target Sprites. The updater talks directly to the Sprites SDK; it does not read `~/.fly/config.yml` or invoke the Fly CLI. If you need to create a token, you can use `fly tokens create sprites` once:
 
 ```sh
