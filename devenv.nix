@@ -6,23 +6,41 @@ let
     config = { };
     overlays = [ ];
   }).go_1_27;
-  flyctl = (pkgs.flyctl.override {
-    buildGoModule = pkgs.buildGoModule.override { inherit go; };
-  }).overrideAttrs (finalAttrs: old: {
-    version = "0.5.41";
-    src = pkgs.fetchurl {
-      url = "https://github.com/superfly/flyctl/archive/refs/tags/v${finalAttrs.version}.tar.gz";
-      hash = "sha256-Sf1WBsJvLJwtQoTTzgKY+ZHYKoq+LjA6ipBhCQthoQM=";
-    };
-    vendorHash = "sha256-CX1RQtTHJUO/TUdl/+A9Tzqgzr/3pfJkk4oGHfi2Grs=";
+  flyctl =
+    let
+      assets = {
+        aarch64-darwin = {
+          platform = "macOS_arm64";
+          hash = "sha256-4v/ej+xDA08rCxVyG/KeKjqKXBUvh7bzTOufd3GccxI=";
+        };
+        x86_64-linux = {
+          platform = "Linux_x86_64";
+          hash = "sha256-3ChGjkyZjjwvQNvSDLdqt4oA55MAYXcG609bvSWr0wM=";
+        };
+      };
+      asset = assets.${pkgs.stdenv.hostPlatform.system};
+    in
+    pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
+      pname = "flyctl";
+      version = "0.5.41";
+      src = pkgs.fetchurl {
+        url = "https://github.com/superfly/flyctl/releases/download/v${finalAttrs.version}/flyctl_${finalAttrs.version}_${asset.platform}.tar.gz";
+        inherit (asset) hash;
+      };
 
-    # Recreate the COMMIT file normally written by nixpkgs' Git checkout.
-    postPatch = ''
-      git get-tar-commit-id < <(gzip -dc "$src") > COMMIT
-    '';
-    # nixpkgs embeds its original flyctl version in the linker flags.
-    ldflags = map (pkgs.lib.replaceStrings [ old.version ] [ finalAttrs.version ]) old.ldflags;
-  });
+      sourceRoot = ".";
+      dontConfigure = true;
+      dontBuild = true;
+      dontStrip = true;
+
+      installPhase = ''
+        runHook preInstall
+        mkdir -p "$out/bin"
+        install -m755 flyctl "$out/bin/flyctl"
+        ln -s flyctl "$out/bin/fly"
+        runHook postInstall
+      '';
+    });
 in
 {
   packages = with pkgs; [
@@ -35,6 +53,7 @@ in
     uv
   ];
 
+  env.FLY_NO_UPDATE_CHECK = "1";
   env.GOTOOLCHAIN = "local";
   env.UV_PYTHON = "${pkgs.python313}/bin/python3";
   env.UV_PYTHON_DOWNLOADS = "never";
