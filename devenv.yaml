@@ -1,0 +1,4 @@
+inputs:
+  nixpkgs-go:
+    url: github:NixOS/nixpkgs/5abaec59e900f7da10294fb3c647a63c023d3c01
+    flake: false
