@@ -177,11 +177,11 @@ Set `reasoning_effort` on each model alias in the catalog, or use **Reasoning Ef
 
 ## Run the local Fly.io graphical installer
 
-To provision `mylca` on Fly.io Sprites 2 through a guided local web UI, sign in with `flyctl` (optional; you can also paste a token in the UI) and launch `cmd/mylca-installer`:
+To provision `mylca` on Fly.io Sprites 2 through a guided local web UI, use the opt-in `operator` profile. Signing in with `flyctl` is optional; you can also paste a token in the UI.
 
 ```sh
-flyctl auth login
-devenv shell -- go run ./cmd/mylca-installer
+devenv --profile operator shell -- flyctl auth login
+devenv --profile operator shell -- go run ./cmd/mylca-installer
 ```
 
 Run from the repository root. Leave the binary fields blank to build both Go commands for each Sprite's Linux architecture, or supply readable local Linux binaries. The template installs the pinned tools, warms a baseline `devenv` shell and starts the loopback Agent Server through the sidecar before checkpointing.

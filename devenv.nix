@@ -45,7 +45,6 @@ in
 {
   packages = with pkgs; [
     go
-    flyctl
     gopls
     gh
     git
@@ -53,7 +52,11 @@ in
     uv
   ];
 
-  env.FLY_NO_UPDATE_CHECK = "1";
+  profiles.operator.module = {
+    packages = [ flyctl ];
+    env.FLY_NO_UPDATE_CHECK = "1";
+  };
+
   env.GOTOOLCHAIN = "local";
   env.UV_PYTHON = "${pkgs.python313}/bin/python3";
   env.UV_PYTHON_DOWNLOADS = "never";
