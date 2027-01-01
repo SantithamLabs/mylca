@@ -3,6 +3,7 @@ package openhands
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -142,6 +143,54 @@ func TestServerIgnoresReusedPID(t *testing.T) {
 	s.Client.base = ready.URL
 	if _, err := s.Ensure(t.Context()); err == nil || err.Error() != "unmanaged Agent Server" {
 		t.Fatalf("startup accepted an unmanaged Agent Server: %v", err)
+	}
+}
+
+func TestServerIgnoresReusedPIDOutsideOwnProcessGroup(t *testing.T) {
+	s := NewServer(New(t.TempDir()))
+	serverArgs := []string{"agent-server", "--host", "127.0.0.1", "--port", strconv.Itoa(s.port)}
+	// Keep the decoy alive with a matching command line but no group of its own.
+	other := exec.Command("sh", append([]string{"-c", "printf .; read -r line"}, serverArgs...)...)
+	input, err := other.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := other.StdoutPipe()
+	if err != nil {
+		input.Close()
+		t.Fatal(err)
+	}
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		input.Close()
+		other.Wait()
+	})
+
+	// Start can return before Linux makes the new command line visible to ps.
+	var ready [1]byte
+	if _, err := io.ReadFull(output, ready[:]); err != nil {
+		t.Fatalf("waiting for decoy shell: %v", err)
+	}
+
+	pid := other.Process.Pid
+	if pgid, err := syscall.Getpgid(pid); err != nil || pgid == pid {
+		t.Fatalf("decoy must not be a process-group leader: pid=%d, pgid=%d, err=%v", pid, pgid, err)
+	}
+	pidText := strconv.Itoa(pid)
+	out, err := exec.Command("ps", "-p", pidText, "-o", "command=").Output()
+	if err != nil || !strings.Contains(string(out), strings.Join(serverArgs, " ")) {
+		t.Fatalf("decoy must match the Agent Server command: command=%q, err=%v", out, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(s.pidPath()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.pidPath(), []byte(pidText), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if exited, err := s.VerifyExited(t.Context()); err != nil || !exited {
+		t.Fatalf("reused PID accepted as the Agent Server: exited=%t, err=%v", exited, err)
 	}
 }
 
