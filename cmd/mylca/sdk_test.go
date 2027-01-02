@@ -1,3 +1,5 @@
+//go:build integration
+
 package main
 
 import (
@@ -11,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/dkh/mylca/internal/installer"
+	spritesdk "github.com/superfly/sprites-go/v2"
 )
 
 func TestSpritesSDKConfigurationAndCheckpoint(t *testing.T) {
@@ -58,7 +61,7 @@ func TestSpritesSDKConfigurationAndCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := sdkSprites{fly.SpritesForOrg("test-org")}
+	s := newSDKSprites(fly, "test-org")
 	service, err := s.service(t.Context(), "router", "webhook", routerProgram)
 	if err != nil {
 		t.Fatal(err)
@@ -74,5 +77,90 @@ func TestSpritesSDKConfigurationAndCheckpoint(t *testing.T) {
 	}
 	if requests.Load() != 4 {
 		t.Fatalf("SDK performed %d requests", requests.Load())
+	}
+}
+
+func TestSpritesSDKRevokeMintedChild(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-token" || r.Header.Get("Fly-Organization") != "test-org" {
+			t.Error("token request lost management authentication or organization")
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/tokens":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"id":%q,"token":%q}`, newControlID, newControlToken)
+		case "DELETE /v1/tokens/" + newControlID:
+			http.Error(w, newControlToken, http.StatusForbidden)
+		default:
+			t.Errorf("unexpected token request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	fly, err := installer.NewFlyClient(installer.FlyClientOptions{Token: "FlyV1 test-token", SpritesBaseURL: server.URL, HTTPClient: server.Client(), DisableSpritesTokenMinting: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newSDKSprites(fly, "test-org")
+	token, err := s.mintToken(t.Context(), "test", spritesdk.TokenCreateParams{TTL: spritesdk.Some(int64(3600))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.revokeToken(t.Context(), token.ID)
+	if err == nil || !strings.Contains(err.Error(), newControlID) || !strings.Contains(err.Error(), "HTTP 403") || strings.Contains(err.Error(), newControlToken) {
+		t.Fatal("revocation failure must identify the child without exposing credentials")
+	}
+}
+
+func TestSpritesSDKIdentifyAndRevokeDeployedChild(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Sprites-Api-Version") != installer.RequiredSpritesAPIVer {
+			t.Error("token request lost API version")
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/tokens/self":
+			switch r.Header.Get("Authorization") {
+			case "Bearer " + oldControlToken:
+				fmt.Fprintf(w, `{"id":%q}`, oldControlID)
+			case "Bearer " + oldWorkerToken:
+				fmt.Fprint(w, `{"id":"some-root"}`)
+			case "Bearer " + expiredToken:
+				w.WriteHeader(http.StatusUnauthorized)
+			case "Bearer " + oldSweepToken:
+				http.Error(w, oldSweepToken, http.StatusBadGateway)
+			default:
+				t.Error("token lookup did not authenticate as a deployed token")
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		case "DELETE /v1/tokens/" + oldControlID:
+			if r.Header.Get("Authorization") != "Bearer test-token" || r.Header.Get("Fly-Organization") != "test-org" {
+				t.Error("revocation did not use organization management authentication")
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected token request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	fly, err := installer.NewFlyClient(installer.FlyClientOptions{Token: "FlyV1 test-token", SpritesBaseURL: server.URL, HTTPClient: server.Client(), DisableSpritesTokenMinting: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newSDKSprites(fly, "test-org")
+	if id, err := s.childTokenID(t.Context(), oldControlToken); err != nil || id != oldControlID {
+		t.Fatalf("could not identify deployed child: %v", err)
+	} else if err := s.revokeToken(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := s.childTokenID(t.Context(), expiredToken); err != nil || id != "" {
+		t.Fatal("inactive credential should not require revocation")
+	}
+	if id, err := s.childTokenID(t.Context(), oldWorkerToken); err == nil || id != "" || !strings.Contains(err.Error(), "non-child token") {
+		t.Fatal("root credentials must not be revoked")
+	}
+	if id, err := s.childTokenID(t.Context(), oldSweepToken); err == nil || id != "" ||
+		!strings.Contains(err.Error(), "HTTP 502") || strings.Contains(err.Error(), oldSweepToken) {
+		t.Fatal("lookup failures must be reported without exposing the deployed token")
 	}
 }

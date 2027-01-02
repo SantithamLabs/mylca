@@ -1,3 +1,5 @@
+//go:build integration
+
 package main
 
 import (
@@ -14,43 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/dkh/mylca/internal/github"
 )
-
-func sampleDispatch(turnID, mode string, deadline time.Time) dispatch {
-	d := dispatch{
-		TurnID:     turnID,
-		Mode:       mode,
-		Model:      "gemini-flash-lite",
-		DeadlineAt: deadline.UTC(),
-		Event: github.Event{
-			DeliveryID:   "delivery-1",
-			EventType:    "issues",
-			Action:       "assigned",
-			RepoID:       12,
-			RepoFullName: "org/repo",
-		},
-	}
-	switch mode {
-	case "CODE":
-		d.Event.ForkRepoID = 44
-		d.Event.IssueNumber = 7
-	case "REVIEW":
-		d.Event.EventType = "pull_request"
-		d.Event.Action = "review_requested"
-		d.Event.PRNumber = 7
-	case "REPLY":
-		d.Event.EventType = "issue_comment"
-		d.Event.Action = "created"
-		d.Event.PRNumber = 7
-	case "NOTICE":
-		d.Event.EventType = "workflow_run"
-		d.Event.Action = "completed"
-		d.Event.PRNumber = 7
-	}
-	return d
-}
 
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()

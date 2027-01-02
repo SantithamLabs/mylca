@@ -12,15 +12,15 @@ import (
 
 	"github.com/dkh/mylca/internal/billing"
 	"github.com/dkh/mylca/internal/config"
+	"github.com/dkh/mylca/internal/sprites"
 	spritesdk "github.com/superfly/sprites-go/v2"
 )
 
 const (
-	orchestratorStateDir     = "/var/lib/orchestrator"
-	orchestratorStateDBPath  = "/var/lib/orchestrator/state.db"
-	sweeperAutomationName    = "daily-sweeper"
-	sweeperCronExpression    = "0 3 * * *"
-	scopedSpritesTokenTTLSec = int64(30 * 24 * 3600) // 30 days
+	orchestratorStateDir    = "/var/lib/orchestrator"
+	orchestratorStateDBPath = "/var/lib/orchestrator/state.db"
+	sweeperAutomationName   = "daily-sweeper"
+	sweeperCronExpression   = "0 3 * * *"
 )
 
 type desiredGrant struct {
@@ -84,8 +84,8 @@ func orchestratorEnv(cfg ValidatedConfig, apiConnID, checkpointID string, tokens
 		"ORCHESTRATOR_SPRITE_NAME":      cfg.Raw.OrchestratorSpriteName,
 		"WORKER_TEMPLATE_NAME":          cfg.Raw.WorkerTemplateName,
 		"WORKER_TEMPLATE_CHECKPOINT_ID": checkpointID,
-		"SPRITES_API_TOKEN":             tokens.control,
-		"SPRITES_WORKER_READ_TOKEN":     tokens.workerRead,
+		sprites.ControlTokenEnv:         tokens.control,
+		sprites.WorkerReadTokenEnv:      tokens.workerRead,
 		"DEFAULT_MODEL":                 cfg.Catalog.Default,
 		"STATE_DB_PATH":                 orchestratorStateDBPath,
 		"IDLE_TIMEOUT_MS":               strconv.FormatInt(r.IdleTimeoutMS, 10),
@@ -101,7 +101,6 @@ func orchestratorEnv(cfg ValidatedConfig, apiConnID, checkpointID string, tokens
 }
 
 func mintOrchestratorSpriteToken(ctx context.Context, rs *RunState, sc *spritesdk.Client, envKey string, params spritesdk.TokenCreateParams) (string, error) {
-	params.TTL = spritesdk.Some(scopedSpritesTokenTTLSec)
 	token, err := sc.Tokens.Create(ctx, params)
 	if err != nil {
 		return "", fmt.Errorf("mint scoped %s: %w", envKey, err)
@@ -231,30 +230,18 @@ func provisionOrchestratorStep(execFn SpriteExecFunc) StepSpec {
 			// Keep dynamic Worker reads on a separate prefix-restricted token so
 			// the control token doesn't also gain read access across the org.
 			tokens := rs.orchestratorSpriteTokens()
-			if tokens.control == "" {
-				tokens.control, err = mintOrchestratorSpriteToken(ctx, rs, sc, "SPRITES_API_TOKEN", spritesdk.TokenCreateParams{
-					Description: spritesdk.Some("mylca orchestrator template fork token"),
-					Sprites: spritesdk.Some(spritesdk.TokenSprites{
-						orchName: {spritesdk.TokenActionRead},
-						tmplName: {spritesdk.TokenActionRead, spritesdk.TokenActionFork},
-						"*":      {spritesdk.TokenActionCreate},
-					}),
-				})
-				if err != nil {
-					return err
-				}
-				rs.setOrchestratorSpriteTokens(tokens)
+			destinations := map[string]*string{
+				sprites.ControlTokenEnv: &tokens.control, sprites.WorkerReadTokenEnv: &tokens.workerRead,
 			}
-			if tokens.workerRead == "" {
-				tokens.workerRead, err = mintOrchestratorSpriteToken(ctx, rs, sc, "SPRITES_WORKER_READ_TOKEN", spritesdk.TokenCreateParams{
-					Description: spritesdk.Some("mylca orchestrator Worker inspection token"),
-					NamePrefix:  spritesdk.Some("wk-"),
-					Sprites:     spritesdk.Some(spritesdk.TokenSprites{"*": {spritesdk.TokenActionRead}}),
-				})
-				if err != nil {
-					return err
+			for _, spec := range sprites.OrchestratorTokenSpecs(orchName, tmplName) {
+				dst := destinations[spec.Env]
+				if *dst == "" {
+					*dst, err = mintOrchestratorSpriteToken(ctx, rs, sc, spec.Env, spec.Params)
+					if err != nil {
+						return err
+					}
+					rs.setOrchestratorSpriteTokens(tokens)
 				}
-				rs.setOrchestratorSpriteTokens(tokens)
 			}
 
 			// 3. Configure public webhook (:8080) and private callback (:8081) services.

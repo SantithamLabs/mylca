@@ -21,13 +21,18 @@ import (
 
 var slug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 
-const updateUsage = `Usage: mylca update <orchestrator|worker|worker-config|orchestrator-config> [options]
+const credentialRotationHelp = "Revokes the superseded Sprites child tokens after activating their replacements."
+
+const updateUsage = `Usage: mylca update <orchestrator|worker|worker-config|orchestrator-config|credentials> [options]
 
   orchestrator         Replace the running router binary.
   worker               Update the Worker template binary and activate its checkpoint.
                        Optionally upgrade idle Workers with --upgrade-existing.
   worker-config        Update the Worker template's prompts and/or model catalog.
   orchestrator-config  Update runtime tuning for the router and daily sweeper.
+  credentials          Rotate scoped Sprites credentials for the router and daily sweeper.
+                       Requires a Sprites management token that can mint and revoke child tokens.
+                       ` + credentialRotationHelp + `
 
 --org overrides MYLCA_ORG for each update target.
 Use mylca update <command> --help for options. Authentication: FLY_API_TOKEN.
@@ -51,7 +56,9 @@ func parseUpdate(args []string, out io.Writer) (string, options, error) {
 		return "", o, flag.ErrHelp
 	}
 	mode := args[0]
-	if mode != "orchestrator" && mode != "worker" && mode != "worker-config" && mode != "orchestrator-config" {
+	switch mode {
+	case "orchestrator", "worker", "worker-config", "orchestrator-config", "credentials":
+	default:
 		fmt.Fprint(out, updateUsage)
 		return "", o, fmt.Errorf("unknown update target %q", mode)
 	}
@@ -65,8 +72,11 @@ func parseUpdate(args []string, out io.Writer) (string, options, error) {
 		fs.StringVar(&o.source, "source", ".", "mylca source checkout to build from")
 		fs.StringVar(&o.binary, "binary", "", "use a prebuilt Linux executable instead of building")
 	}
-	if mode != "orchestrator" {
+	usesWorkerService := mode == "worker" || mode == "worker-config" || mode == "orchestrator-config"
+	if usesWorkerService || mode == "credentials" {
 		fs.StringVar(&o.template, "template", "", "assert the name of the router's configured Worker template")
+	}
+	if usesWorkerService {
 		fs.StringVar(&o.workerService, "worker-service", "sidecar", "Worker sidecar service name")
 	}
 	switch mode {
@@ -78,6 +88,12 @@ func parseUpdate(args []string, out io.Writer) (string, options, error) {
 	case "orchestrator-config":
 		o.tuning = make(map[string]string)
 		addTuningFlags(fs, o.tuning)
+	case "credentials":
+		usage := fs.Usage
+		fs.Usage = func() {
+			usage()
+			fmt.Fprintln(out, "\n"+credentialRotationHelp)
+		}
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return "", o, err
@@ -90,7 +106,7 @@ func parseUpdate(args []string, out io.Writer) (string, options, error) {
 			return "", o, fmt.Errorf("invalid Fly name %q", name)
 		}
 	}
-	if fs.NArg() != 0 || o.timeout <= 0 || o.router == "" || o.routerService == "" || mode != "orchestrator" && o.workerService == "" {
+	if fs.NArg() != 0 || o.timeout <= 0 || o.router == "" || o.routerService == "" || usesWorkerService && o.workerService == "" {
 		return "", o, errors.New("expected named options, nonempty targets, and a positive timeout")
 	}
 	if o.binary != "" && o.source != "." {
@@ -125,7 +141,7 @@ func runUpdate(ctx context.Context, args []string, out, stderr io.Writer) error 
 	if err != nil {
 		return err
 	}
-	u := updater{o: o, fly: flyTarget{sdkSprites{client.SpritesForOrg(o.org)}}, out: out}
+	u := updater{o: o, fly: flyTarget{newSDKSprites(client, o.org)}, out: out}
 	if (mode == "orchestrator" || mode == "worker") && o.binary == "" {
 		dir, err := os.MkdirTemp("", "mylca-")
 		if err != nil {

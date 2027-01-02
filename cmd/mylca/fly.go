@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dkh/mylca/internal/installer"
 	spritesdk "github.com/superfly/sprites-go/v2"
 )
 
@@ -23,6 +24,9 @@ type spriteAPI interface {
 	requireRole(ctx context.Context, sprite, role string) error
 	service(ctx context.Context, sprite, name, program string) (service, error)
 	setEnv(ctx context.Context, sprite, name string, original service, env map[string]string) error
+	mintToken(ctx context.Context, env string, params spritesdk.TokenCreateParams) (*spritesdk.CreatedToken, error)
+	childTokenID(ctx context.Context, token string) (string, error)
+	revokeToken(ctx context.Context, id string) error
 	start(ctx context.Context, sprite string) error
 	coldStop(ctx context.Context, sprite string) error
 	serviceAction(ctx context.Context, sprite, verb, name string) error
@@ -32,7 +36,15 @@ type spriteAPI interface {
 }
 
 type flyTarget struct{ spriteAPI }
-type sdkSprites struct{ client *spritesdk.Client }
+
+type sdkSprites struct {
+	client *spritesdk.Client
+	fly    *installer.FlyClient
+}
+
+func newSDKSprites(fly *installer.FlyClient, org string) sdkSprites {
+	return sdkSprites{client: fly.SpritesForOrg(org), fly: fly}
+}
 
 // SDK errors and stream payloads can echo service environment values. Do not
 // include those bodies in updater output.
@@ -127,6 +139,22 @@ func (s sdkSprites) setEnv(ctx context.Context, sprite, name string, original se
 	params.Process = spritesdk.Some(process)
 	st, err := s.client.Sprites.Services.Set(ctx, sprite, name, params, spritesdk.WithMaxRetries(0))
 	return flyError(ctx, "update service "+sprite+"/"+name, drain(st, err))
+}
+
+func (s sdkSprites) mintToken(ctx context.Context, env string, params spritesdk.TokenCreateParams) (*spritesdk.CreatedToken, error) {
+	token, err := s.client.Tokens.Create(ctx, params, spritesdk.WithMaxRetries(0))
+	if err != nil {
+		return nil, fmt.Errorf("%w; rotation requires a Sprites management token that can mint and revoke child tokens", flyError(ctx, "mint "+env, err))
+	}
+	return token, nil
+}
+
+func (s sdkSprites) childTokenID(ctx context.Context, token string) (string, error) {
+	return s.fly.SpritesChildTokenID(ctx, token)
+}
+
+func (s sdkSprites) revokeToken(ctx context.Context, id string) error {
+	return flyError(ctx, fmt.Sprintf("revoke token %q", id), s.client.Tokens.Revoke(ctx, id))
 }
 
 func drain[T any](st *spritesdk.Stream[T], err error) error {

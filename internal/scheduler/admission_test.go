@@ -1,3 +1,5 @@
+//go:build integration
+
 package scheduler
 
 import (
@@ -428,8 +430,7 @@ func completeTurnForTest(t *testing.T, dbPath, turnID string, now time.Time) {
 }
 
 func TestAdmissionResumesOnSlotReleaseWake(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	ctx := t.Context()
 
 	path := filepath.Join(t.TempDir(), "state.db")
 	st, err := store.Open(ctx, path)
@@ -504,6 +505,7 @@ func TestAdmissionResumesOnSlotReleaseWake(t *testing.T) {
 		defer close(done)
 		sched.Run(ctx, wake, log.New(io.Discard, "", 0))
 	}()
+	t.Cleanup(func() { <-done })
 
 	select {
 	case id := <-admittedCh:
@@ -514,8 +516,22 @@ func TestAdmissionResumesOnSlotReleaseWake(t *testing.T) {
 		t.Fatal("timed out waiting for turn1 admission")
 	}
 
-	// Release slot 1 and signal slot release.
-	completeTurnForTest(t, path, turn1, now.Add(2*time.Second))
+	func() {
+		// The first admission callback runs inside the drain. Wait for it to
+		// finish recording the capacity deferral before writing to the DB.
+		waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		release, err := sched.acquireOwner(waitCtx)
+		if err != nil {
+			t.Fatalf("wait for initial drain: %v", err)
+		}
+		defer release()
+		deferral, err := st.TurnDeferral(waitCtx, turn2)
+		if err != nil || deferral.Reason != DeferralConcurrencyFull {
+			t.Fatalf("second turn deferral = %q, want %q (err: %v)", deferral.Reason, DeferralConcurrencyFull, err)
+		}
+		completeTurnForTest(t, path, turn1, now.Add(2*time.Second))
+	}()
 	sched.NotifySlotReleased()
 
 	select {
@@ -526,7 +542,4 @@ func TestAdmissionResumesOnSlotReleaseWake(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for turn2 admission on slot release")
 	}
-
-	cancel()
-	<-done
 }

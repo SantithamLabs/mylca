@@ -1,3 +1,5 @@
+//go:build integration
+
 package main
 
 import (
@@ -129,8 +131,6 @@ func (r *noopLeaseRunner) snapshotCalls() []string {
 	defer r.mu.Unlock()
 	return slices.Clone(r.calls)
 }
-
-var fixedTestNow = time.Date(2026, 12, 28, 18, 0, 0, 0, time.UTC)
 
 func testWorkerConfig(workspace string) config.Worker {
 	return config.Worker{

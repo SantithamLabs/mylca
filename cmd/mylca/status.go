@@ -95,7 +95,7 @@ func runStatus(ctx context.Context, args []string, out, stderr io.Writer) error 
 	if err != nil {
 		return err
 	}
-	report, err := collectStatus(ctx, flyTarget{sdkSprites{client.SpritesForOrg(o.org)}}, o)
+	report, err := collectStatus(ctx, flyTarget{newSDKSprites(client, o.org)}, o)
 	if err != nil {
 		return err
 	}
