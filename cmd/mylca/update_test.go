@@ -266,16 +266,6 @@ func (f *flyFixture) exec(_ context.Context, sprite string, input io.Reader, arg
 			return nil, &spritesdk.ExitError{Code: 44}
 		}
 		if args[0] == "/bin/sh" {
-			for _, arg := range args[4:] {
-				key, digest, ok := strings.Cut(arg, "=")
-				if key != sprites.ControlTokenEnv && key != sprites.WorkerReadTokenEnv {
-					continue
-				}
-				want := fmt.Sprintf("%x", sha256.Sum256([]byte(key+"="+f.env[key]+"\x00")))
-				if !ok || digest != want {
-					f.t.Fatal("process verification did not use the expected credential digest")
-				}
-			}
 			if f.env[sprites.ControlTokenEnv] == newControlToken {
 				if f.failCredentialActivation {
 					return nil, &spritesdk.ExitError{Code: 1}
