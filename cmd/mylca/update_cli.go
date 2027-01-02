@@ -21,6 +21,8 @@ import (
 
 var slug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 
+const credentialRotationHelp = "Revokes the superseded Sprites child tokens after activating their replacements."
+
 const updateUsage = `Usage: mylca update <orchestrator|worker|worker-config|orchestrator-config|credentials> [options]
 
   orchestrator         Replace the running router binary.
@@ -29,7 +31,8 @@ const updateUsage = `Usage: mylca update <orchestrator|worker|worker-config|orch
   worker-config        Update the Worker template's prompts and/or model catalog.
   orchestrator-config  Update runtime tuning for the router and daily sweeper.
   credentials          Rotate scoped Sprites credentials for the router and daily sweeper.
-                       Requires a Sprites management token that can mint child tokens.
+                       Requires a Sprites management token that can mint and revoke child tokens.
+                       ` + credentialRotationHelp + `
 
 --org overrides MYLCA_ORG for each update target.
 Use mylca update <command> --help for options. Authentication: FLY_API_TOKEN.
@@ -85,6 +88,12 @@ func parseUpdate(args []string, out io.Writer) (string, options, error) {
 	case "orchestrator-config":
 		o.tuning = make(map[string]string)
 		addTuningFlags(fs, o.tuning)
+	case "credentials":
+		usage := fs.Usage
+		fs.Usage = func() {
+			usage()
+			fmt.Fprintln(out, "\n"+credentialRotationHelp)
+		}
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return "", o, err
@@ -132,7 +141,7 @@ func runUpdate(ctx context.Context, args []string, out, stderr io.Writer) error 
 	if err != nil {
 		return err
 	}
-	u := updater{o: o, fly: flyTarget{sdkSprites{client.SpritesForOrg(o.org)}}, out: out}
+	u := updater{o: o, fly: flyTarget{newSDKSprites(client, o.org)}, out: out}
 	if (mode == "orchestrator" || mode == "worker") && o.binary == "" {
 		dir, err := os.MkdirTemp("", "mylca-")
 		if err != nil {

@@ -251,7 +251,11 @@ export FLY_API_TOKEN="$(fly tokens create sprites --org YOUR_FLY_ORG --name mylc
 go run ./cmd/mylca update credentials --org YOUR_FLY_ORG
 ```
 
-Use a management token that can mint children; do not add narrowing flags such as `--expiry` to the command that creates it. Rotation mints two scoped credentials valid for up to 30 days and updates both the webhook service and the daily sweeper. It restarts the router and restores the prior configuration if activation fails. If rotation fails, the updater attempts to revoke each newly minted credential whose ID it received. If revocation fails, the error includes the credential ID for manual revocation. Rotation does not modify the database, rebuild binaries, or revoke previous credentials. Use `--orchestrator` and `--router-service` for nondefault names; `--template` can assert the configured Worker template.
+Use a separate management token that can mint and revoke children; do not add narrowing flags such as `--expiry` when creating it. Rotation mints two scoped credentials valid for up to 30 days, updates the webhook service and daily sweeper, and restarts the router. Once both configurations are verified, it revokes the superseded child tokens from both configurations. Fly's revocations may take a short time to reach all API servers.
+
+If activation fails, the updater attempts to restore the prior configuration and revoke the unused replacements. If revocation fails after activation, the replacements stay active and the error lists the old token IDs to revoke manually. The command refuses to revoke a deployed root token because that could disable other credentials; migrate such deployments to scoped child tokens before using this command.
+
+Rotation does not modify the database or rebuild binaries. Use `--orchestrator` and `--router-service` for nondefault names; `--template` can assert the configured Worker template.
 
 ## Inspect an existing installation
 

@@ -42,8 +42,8 @@ type flyFixture struct {
 	failInventory                                        bool
 	failMint, emptyMint                                  string
 	cancelMint                                           context.CancelFunc
-	failCredentialActivation                             bool
-	failRevoke                                           string
+	failCredentialActivation, credentialsVerified        bool
+	failTokenLookup, failRevoke                          string
 	revoked                                              []string
 }
 
@@ -110,6 +110,11 @@ func (f *flyFixture) setEnv(_ context.Context, sprite, name string, _ service, e
 const (
 	oldControlToken = "fixture-old-control"
 	oldWorkerToken  = "fixture-old-worker"
+	oldSweepToken   = "fixture-old-sweep"
+	expiredToken    = "fixture-expired"
+	oldControlID    = "root:old-control"
+	oldWorkerID     = "root:old-worker"
+	oldSweepID      = "root:old-sweep"
 	newControlToken = "fixture-new-control"
 	newWorkerToken  = "fixture-new-worker"
 	newControlID    = "child-control-id"
@@ -117,6 +122,9 @@ const (
 )
 
 func (f *flyFixture) mintToken(ctx context.Context, env string, params spritesdk.TokenCreateParams) (*spritesdk.CreatedToken, error) {
+	if f.failTokenLookup != "" {
+		f.t.Fatal("minted a replacement before identifying the deployed tokens")
+	}
 	actions, _ := params.Sprites.Get()
 	ttl, _ := params.TTL.Get()
 	prefix, _ := params.NamePrefix.Get()
@@ -156,9 +164,34 @@ func (f *flyFixture) mintToken(ctx context.Context, env string, params spritesdk
 	return &token, nil
 }
 
+func (f *flyFixture) childTokenID(_ context.Context, token string) (string, error) {
+	if token == f.failTokenLookup {
+		return "", errors.New("cannot identify token")
+	}
+	switch token {
+	case oldControlToken:
+		return oldControlID, nil
+	case oldWorkerToken:
+		return oldWorkerID, nil
+	case oldSweepToken:
+		return oldSweepID, nil
+	case expiredToken:
+		return "", nil
+	default:
+		f.t.Fatal("looked up an unexpected credential")
+		return "", nil
+	}
+}
+
 func (f *flyFixture) revokeToken(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if id == oldControlID || id == oldWorkerID || id == oldSweepID {
+		sweep := f.sweepConfig()
+		if !f.credentialsVerified || sweep[sprites.ControlTokenEnv] != newControlToken || sweep[sprites.WorkerReadTokenEnv] != newWorkerToken {
+			f.t.Fatal("revoked a deployed token before activating its replacements")
+		}
 	}
 	f.revoked = append(f.revoked, id)
 	if id == f.failRevoke {
@@ -243,8 +276,11 @@ func (f *flyFixture) exec(_ context.Context, sprite string, input io.Reader, arg
 					f.t.Fatal("process verification did not use the expected credential digest")
 				}
 			}
-			if f.failCredentialActivation && f.env[sprites.ControlTokenEnv] == newControlToken {
-				return nil, &spritesdk.ExitError{Code: 1}
+			if f.env[sprites.ControlTokenEnv] == newControlToken {
+				if f.failCredentialActivation {
+					return nil, &spritesdk.ExitError{Code: 1}
+				}
+				f.credentialsVerified = true
 			}
 			break
 		}
@@ -443,10 +479,15 @@ func TestOrchestratorConfigCreatesMissingSweepFile(t *testing.T) {
 func TestRotateCredentials(t *testing.T) {
 	for _, scenario := range []struct {
 		name, wantError, failMint, emptyMint, failRevoke string
-		failActivation, cancelMint                       bool
+		failLookup, sweepReadToken                       string
+		failActivation, cancelMint, activated            bool
 		wantRevoked                                      []string
 	}{
-		{name: "success"},
+		{name: "shared tokens revoked once", activated: true, wantRevoked: []string{oldControlID, oldWorkerID}},
+		{name: "distinct sweeper token revoked too", sweepReadToken: oldSweepToken, activated: true, wantRevoked: []string{oldControlID, oldWorkerID, oldSweepID}},
+		{name: "expired sweeper token skipped", sweepReadToken: expiredToken, activated: true, wantRevoked: []string{oldControlID, oldWorkerID}},
+		{name: "lookup fails", wantError: "cannot identify token", failLookup: oldWorkerToken},
+		{name: "old revocation fails after activation", activated: true, wantError: "replacement credentials are active; manual revocation required", failRevoke: oldControlID, wantRevoked: []string{oldControlID, oldWorkerID}},
 		{name: "first mint fails", wantError: "mint " + sprites.ControlTokenEnv + " failed", failMint: sprites.ControlTokenEnv},
 		{name: "second mint fails", wantError: "mint " + sprites.WorkerReadTokenEnv + " failed", failMint: sprites.WorkerReadTokenEnv, wantRevoked: []string{newControlID}},
 		{name: "second mint returns an ID but no secret", wantError: "Fly returned an empty value", emptyMint: sprites.WorkerReadTokenEnv, wantRevoked: []string{newControlID, newWorkerID}},
@@ -457,7 +498,7 @@ func TestRotateCredentials(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			u, f, out := newFixture(t)
 			f.failMint, f.emptyMint, f.failRevoke = scenario.failMint, scenario.emptyMint, scenario.failRevoke
-			f.failCredentialActivation = scenario.failActivation
+			f.failCredentialActivation, f.failTokenLookup = scenario.failActivation, scenario.failLookup
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			if scenario.cancelMint {
@@ -466,6 +507,9 @@ func TestRotateCredentials(t *testing.T) {
 			f.env[sprites.ControlTokenEnv], f.env[sprites.WorkerReadTokenEnv] = oldControlToken, oldWorkerToken
 			sweep := f.sweepConfig()
 			sweep[sprites.ControlTokenEnv], sweep[sprites.WorkerReadTokenEnv] = oldControlToken, oldWorkerToken
+			if scenario.sweepReadToken != "" {
+				sweep[sprites.WorkerReadTokenEnv] = scenario.sweepReadToken
+			}
 			previousSweep, _ := json.Marshal(sweep)
 			f.files[config.DefaultSweepConfigPath] = previousSweep
 			previousEnv := maps.Clone(f.env)
@@ -474,7 +518,7 @@ func TestRotateCredentials(t *testing.T) {
 			if !slices.Equal(f.revoked, scenario.wantRevoked) {
 				t.Fatalf("revoked %v, want %v", f.revoked, scenario.wantRevoked)
 			}
-			for _, token := range []string{oldControlToken, oldWorkerToken, newControlToken, newWorkerToken} {
+			for _, token := range []string{oldControlToken, oldWorkerToken, oldSweepToken, expiredToken, newControlToken, newWorkerToken} {
 				if strings.Contains(out.String(), token) || err != nil && strings.Contains(err.Error(), token) {
 					t.Fatal("credential disclosed in output")
 				}
@@ -486,13 +530,16 @@ func TestRotateCredentials(t *testing.T) {
 				if scenario.failRevoke != "" && !strings.Contains(err.Error(), "revoke "+scenario.failRevoke+" failed") {
 					t.Fatalf("missing revocation failure: %v", err)
 				}
+			} else if err != nil {
+				t.Fatal(err)
+			} else if !strings.Contains(out.String(), "superseded tokens") {
+				t.Fatal("rotation did not report revocation")
+			}
+			if !scenario.activated {
 				if !maps.Equal(f.env, previousEnv) || !bytes.Equal(f.files[config.DefaultSweepConfigPath], previousSweep) {
-					t.Fatal("failed rotation changed deployed configuration")
+					t.Fatal("rotation changed deployed configuration before activation succeeded")
 				}
 				return
-			}
-			if err != nil {
-				t.Fatal(err)
 			}
 			patch := map[string]string{sprites.ControlTokenEnv: newControlToken, sprites.WorkerReadTokenEnv: newWorkerToken}
 			sweep[checkpointKey] = "v7"
@@ -526,6 +573,13 @@ func TestUpdateCLI(t *testing.T) {
 	}
 	if _, _, err := parseUpdate([]string{"worker", "--help"}, io.Discard); !errors.Is(err, flag.ErrHelp) {
 		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--help"}, {"credentials", "--help"}} {
+		var help bytes.Buffer
+		if _, _, err := parseUpdate(args, &help); !errors.Is(err, flag.ErrHelp) ||
+			!strings.Contains(help.String(), "Revokes the superseded Sprites child tokens") {
+			t.Fatalf("help for %v omitted revocation behavior: %v\n%s", args, err, &help)
+		}
 	}
 	t.Setenv("FLY_API_TOKEN", " ")
 	t.Setenv("FLY_ACCESS_TOKEN", "not-the-required-variable")

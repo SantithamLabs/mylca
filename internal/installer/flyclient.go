@@ -156,6 +156,50 @@ func (c *FlyClient) scopedSprites(token string) *spritesdk.Client {
 	)
 }
 
+// SpritesChildTokenID returns the ID of a deployed child token, or an empty ID
+// if Sprites no longer accepts it. Never return a root ID: deleting a root
+// would revoke its entire family. The pinned SDK does not expose tokens/self.
+func (c *FlyClient) SpritesChildTokenID(ctx context.Context, token string) (string, error) {
+	token = bareFlyToken(token)
+	if token == bareFlyToken(c.token) {
+		return "", errors.New("deployed token is FLY_API_TOKEN; use a separate management token and migrate the deployment to scoped child tokens")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.spritesBaseURL+"/tokens/self", nil)
+	if err != nil {
+		return "", fmt.Errorf("prepare token lookup: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Sprites-Api-Version", RequiredSpritesAPIVer)
+	req.Header.Set("Accept", "application/json")
+	client := *c.httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("token lookup request failed (%T)", err)
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		return "", nil // Expired, revoked, or otherwise rejected by Sprites.
+	case http.StatusOK:
+	default:
+		return "", fmt.Errorf("token lookup returned HTTP %d", resp.StatusCode)
+	}
+	var self struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&self); err != nil || self.ID == "" {
+		return "", errors.New("Fly did not return a valid token ID")
+	}
+	if root, child, ok := strings.Cut(self.ID, ":"); !ok || root == "" || child == "" {
+		return "", errors.New("refusing to revoke a non-child token; migrate the deployment to scoped child tokens first")
+	}
+	return self.ID, nil
+}
+
 // SpritesForOrg returns a sprites-go/v2 SDK client scoped to a specific Fly
 // organization slug via the Fly-Organization header.
 func (c *FlyClient) SpritesForOrg(orgSlug string) *spritesdk.Client {
