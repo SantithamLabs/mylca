@@ -101,7 +101,7 @@ func (u *updater) restartAndProbe(ctx context.Context, sprite, name string, svc 
 		if err := u.fly.serviceAction(ctx, sprite, "restart", name); err != nil {
 			return err
 		}
-		return u.fly.probe(ctx, sprite, svc.port, "/healthz", "204")
+		return u.fly.probe(ctx, sprite, svc.port, "/healthz", "204", healthProbeSeconds)
 	}
 	// A sidecar restart alone can reattach to an Agent Server from the old build.
 	if err := u.fly.coldStop(ctx, sprite); err != nil {
@@ -110,10 +110,12 @@ func (u *updater) restartAndProbe(ctx context.Context, sprite, name string, svc 
 	if err := u.fly.start(ctx, sprite); err != nil {
 		return err
 	}
-	if err := u.fly.probe(ctx, sprite, svc.port, "/readyz", "204"); err != nil {
+	// The sidecar can wait up to 60 seconds for the Agent Server before
+	// opening its own listener. Allow extra time for service startup.
+	if err := u.fly.probe(ctx, sprite, svc.port, "/readyz", "204", 75); err != nil {
 		return err
 	}
-	return u.fly.probe(ctx, sprite, 8000, "/ready", "200")
+	return u.fly.probe(ctx, sprite, 8000, "/ready", "200", healthProbeSeconds)
 }
 
 const auditTemplate = `set -eu
@@ -182,7 +184,7 @@ func (u *updater) updateTemplate(ctx context.Context, router service, comment st
 			err = errors.Join(err, u.fly.coldStop(cleanup, template))
 		}()
 		audit := func() error {
-			_, err := u.fly.exec(ctx, template, nil, "/bin/bash", "-c", auditTemplate, "mylca-updater", workspace)
+			_, err := u.fly.exec(ctx, template, nil, "/bin/bash", "-c", auditTemplate, "mylca", workspace)
 			return flyError(ctx, "audit Worker template", err)
 		}
 		if err := audit(); err != nil {
@@ -194,7 +196,7 @@ func (u *updater) updateTemplate(ctx context.Context, router service, comment st
 		if err := audit(); err != nil {
 			return err
 		}
-		id, err = u.fly.checkpoint(ctx, template, "mylca-updater: "+comment)
+		id, err = u.fly.checkpoint(ctx, template, "mylca: "+comment)
 		return err
 	}()
 	if err != nil {

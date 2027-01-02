@@ -79,7 +79,7 @@ func (u *updater) upgradeExisting(ctx context.Context, router service) (err erro
 			if e := u.fly.serviceAction(cleanup, u.o.router, "start", u.o.routerService); e != nil {
 				err = errors.Join(err, fmt.Errorf("resume router: %w", e))
 			} else {
-				err = errors.Join(err, u.fly.probe(cleanup, u.o.router, router.port, "/healthz", "204"))
+				err = errors.Join(err, u.fly.probe(cleanup, u.o.router, router.port, "/healthz", "204", healthProbeSeconds))
 			}
 		}
 		for _, name := range paused {
@@ -106,7 +106,7 @@ while :; do
   i=$((i + 1)); if [ "$i" -ge 20 ]; then echo 'router or sweeper is still running' >&2; exit 1; fi
   sleep 1
 done`
-	if _, err := u.fly.exec(ctx, u.o.router, nil, "/bin/sh", "-c", routerStopped, "mylca-updater", path.Base(router.executable)); err != nil {
+	if _, err := u.fly.exec(ctx, u.o.router, nil, "/bin/sh", "-c", routerStopped, "mylca", path.Base(router.executable)); err != nil {
 		return err
 	}
 	// Read again after dispatch is quiescent: turns admitted during the first

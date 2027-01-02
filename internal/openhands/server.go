@@ -55,18 +55,34 @@ func (s *Server) restore() error {
 	if os.IsNotExist(err) {
 		return nil
 	}
-	pid, parseErr := strconv.Atoi(string(raw))
-	if err != nil || parseErr != nil || pid <= 1 {
+	if err != nil {
+		return fmt.Errorf("read Agent Server PID: %w", err)
+	}
+	pid, err := strconv.Atoi(string(raw))
+	if err != nil || pid <= 1 {
 		return errors.New("invalid Agent Server PID")
 	}
-	if syscall.Kill(pid, 0) == syscall.ESRCH {
+	pgid, err := syscall.Getpgid(pid)
+	if err == syscall.ESRCH {
 		return nil
 	}
-	// Never signal a reused PID.
-	out, err := exec.Command("ps", "-p", string(raw), "-o", "command=").Output()
-	pgid, pgerr := syscall.Getpgid(pid)
-	if err != nil || pgerr != nil || pgid != pid || !strings.Contains(string(out), "agent-server --host 127.0.0.1 --port "+strconv.Itoa(s.port)) {
-		return errors.New("cannot identify Agent Server")
+	if err != nil {
+		return fmt.Errorf("identify Agent Server process group: %w", err)
+	}
+	// The PID file survives cold boots and checkpoints, but the process
+	// does not. Treat a reused PID like an exited process; never signal it.
+	if pgid != pid {
+		return nil
+	}
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "command=").Output()
+	if err != nil {
+		if syscall.Kill(pid, 0) == syscall.ESRCH {
+			return nil
+		}
+		return fmt.Errorf("identify Agent Server command: %w", err)
+	}
+	if !strings.Contains(string(out), "agent-server --host 127.0.0.1 --port "+strconv.Itoa(s.port)) {
+		return nil
 	}
 	s.pid = pid
 	return nil

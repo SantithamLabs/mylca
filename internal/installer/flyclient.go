@@ -403,7 +403,7 @@ func defaultMintSpritesToken(flyToken string) func(ctx context.Context, orgSlug 
 		cmd := exec.CommandContext(ctx, bin,
 			"tokens", "create", "sprites",
 			"--org", orgSlug,
-			"--name", "mylca-installer",
+			"--name", "mylca",
 		)
 		env := make([]string, 0, len(os.Environ())+1)
 		for _, kv := range os.Environ() {

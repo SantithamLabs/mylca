@@ -60,7 +60,7 @@ func flyError(ctx context.Context, op string, err error) error {
 func (s sdkSprites) exec(ctx context.Context, sprite string, input io.Reader, args ...string) ([]byte, error) {
 	cmd := s.client.Sprites.Exec.Command(sprite, args[0], args[1:]...)
 	if input == nil {
-		return cmd.Output(ctx, 60*time.Second)
+		return cmd.Output(ctx, 90*time.Second)
 	}
 	var out bytes.Buffer
 	cmd.Stdin, cmd.Stdout = input, &out
@@ -210,10 +210,10 @@ func (s sdkSprites) setSweeper(ctx context.Context, sprite, name string, enabled
 
 const installBinary = `set -eu
 p=$1
-backup=$p.mylca-updater.previous
+backup=$p.mylca.previous
 test -f "$p" && test ! -L "$p"
-tmp=$(mktemp "$p.mylca-updater.XXXXXX")
-saved=$(mktemp "$p.mylca-updater.XXXXXX")
+tmp=$(mktemp "$p.mylca.XXXXXX")
+saved=$(mktemp "$p.mylca.XXXXXX")
 trap 'rm -f -- "$tmp" "$saved"' EXIT
 cat > "$tmp"
 printf '%s  %s\n' "$2" "$tmp" | sha256sum --check --status
@@ -235,18 +235,21 @@ func (f flyTarget) install(ctx context.Context, sprite, dest, file string) error
 	if _, err := in.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	_, err = f.exec(ctx, sprite, in, "sudo", "-n", "--", "/bin/sh", "-c", installBinary, "mylca-updater", dest, fmt.Sprintf("%x", hash.Sum(nil)))
+	_, err = f.exec(ctx, sprite, in, "sudo", "-n", "--", "/bin/sh", "-c", installBinary, "mylca", dest, fmt.Sprintf("%x", hash.Sum(nil)))
 	return flyError(ctx, "install executable on "+sprite, err)
 }
 
 func (f flyTarget) restore(ctx context.Context, sprite, dest string) error {
-	_, err := f.exec(ctx, sprite, nil, "sudo", "-n", "--", "mv", "-f", "--", dest+".mylca-updater.previous", dest)
+	_, err := f.exec(ctx, sprite, nil, "sudo", "-n", "--", "mv", "-f", "--", dest+".mylca.previous", dest)
 	return flyError(ctx, "restore executable on "+sprite, err)
 }
 
-func (f flyTarget) probe(ctx context.Context, sprite string, port int, route, expected string) error {
+const healthProbeSeconds = 15
+
+func (f flyTarget) probe(ctx context.Context, sprite string, port int, route, expected string, retrySeconds int) error {
 	url := "http://127.0.0.1:" + strconv.Itoa(port) + route
-	out, err := f.exec(ctx, sprite, nil, "curl", "--noproxy", "*", "--retry", "15", "--retry-connrefused", "--retry-delay", "1", "--max-time", "4", "--fail", "--silent", "--show-error", "--output", "/dev/null", "--write-out", "%{http_code}", url)
+	window := strconv.Itoa(retrySeconds)
+	out, err := f.exec(ctx, sprite, nil, "curl", "--noproxy", "*", "--retry", window, "--retry-max-time", window, "--retry-connrefused", "--retry-delay", "1", "--max-time", "4", "--fail", "--silent", "--show-error", "--output", "/dev/null", "--write-out", "%{http_code}", url)
 	if err != nil {
 		return flyError(ctx, "probe "+sprite+" "+url, err)
 	}

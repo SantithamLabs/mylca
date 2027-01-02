@@ -20,6 +20,7 @@ const (
 	DefaultLeaseRenewEvery      = 3 * time.Minute
 	DefaultWorkspaceDir         = "/workspace"
 	DefaultCallbackURL          = "http://callback--orchestrator.sprite.internal"
+	DefaultStateDBPath          = "/var/lib/orchestrator/state.db"
 	DefaultSweepConfigPath      = "/var/lib/orchestrator/sweep.json"
 )
 
@@ -207,7 +208,7 @@ func loadRouter(lookupEnv func(string) (string, bool), requireWebhookSecret bool
 		GitHubOrgID:           orgID,
 		GitHubBotLogin:        login,
 		DefaultModel:          "gemini-flash-lite",
-		StateDBPath:           "/var/lib/orchestrator/state.db",
+		StateDBPath:           DefaultStateDBPath,
 		IdleTimeoutMS:         30_000,
 		LeaseTTL:              DefaultLeaseTTL,
 		LeaseRenewEvery:       DefaultLeaseRenewEvery,

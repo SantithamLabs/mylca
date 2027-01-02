@@ -1,4 +1,5 @@
-// Command mylca-updater updates an existing mylca installation on Fly.io Sprites.
+// update_cli.go implements the `mylca update` subcommand, which updates an
+// existing mylca installation on Fly.io Sprites.
 package main
 
 import (
@@ -11,10 +12,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"regexp"
-	"syscall"
 	"time"
 
 	"github.com/dkh/mylca/internal/installer"
@@ -22,7 +21,7 @@ import (
 
 var slug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 
-const usage = `Usage: mylca-updater <orchestrator|worker|worker-config|orchestrator-config> [options]
+const updateUsage = `Usage: mylca update <orchestrator|worker|worker-config|orchestrator-config> [options]
 
   orchestrator         Replace the running router binary.
   worker               Update the Worker template binary and activate its checkpoint.
@@ -30,7 +29,8 @@ const usage = `Usage: mylca-updater <orchestrator|worker|worker-config|orchestra
   worker-config        Update the Worker template's prompts and/or model catalog.
   orchestrator-config  Update runtime tuning for the router and daily sweeper.
 
-Use mylca-updater <command> --help for options. Authentication: FLY_API_TOKEN.
+--org overrides MYLCA_ORG for each update target.
+Use mylca update <command> --help for options. Authentication: FLY_API_TOKEN.
 `
 
 type options struct {
@@ -41,10 +41,10 @@ type options struct {
 	timeout                                             time.Duration
 }
 
-func parse(args []string, out io.Writer) (string, options, error) {
+func parseUpdate(args []string, out io.Writer) (string, options, error) {
 	var o options
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprint(out, usage)
+		fmt.Fprint(out, updateUsage)
 		if len(args) == 0 {
 			return "", o, errors.New("subcommand required")
 		}
@@ -52,12 +52,12 @@ func parse(args []string, out io.Writer) (string, options, error) {
 	}
 	mode := args[0]
 	if mode != "orchestrator" && mode != "worker" && mode != "worker-config" && mode != "orchestrator-config" {
-		fmt.Fprint(out, usage)
-		return "", o, fmt.Errorf("unknown subcommand %q", mode)
+		fmt.Fprint(out, updateUsage)
+		return "", o, fmt.Errorf("unknown update target %q", mode)
 	}
-	fs := flag.NewFlagSet("mylca-updater "+mode, flag.ContinueOnError)
+	fs := flag.NewFlagSet("mylca update "+mode, flag.ContinueOnError)
 	fs.SetOutput(out)
-	fs.StringVar(&o.org, "org", "", "Fly organization slug (required)")
+	addOrgFlag(fs, &o.org)
 	fs.StringVar(&o.router, "orchestrator", "orchestrator", "orchestrator Sprite name")
 	fs.StringVar(&o.routerService, "router-service", "webhook", "orchestrator router service name")
 	fs.DurationVar(&o.timeout, "timeout", 15*time.Minute, "overall rollout timeout")
@@ -83,7 +83,7 @@ func parse(args []string, out io.Writer) (string, options, error) {
 		return "", o, err
 	}
 	if o.org == "" {
-		return "", o, errors.New("--org is required")
+		return "", o, errOrgRequired
 	}
 	for _, name := range []string{o.org, o.router, o.routerService, o.template, o.workerService} {
 		if name != "" && !slug.MatchString(name) {
@@ -105,25 +105,16 @@ func parse(args []string, out io.Writer) (string, options, error) {
 	return mode, o, nil
 }
 
-func main() {
-	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil && !errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "mylca-updater:", err)
-		os.Exit(1)
-	}
-}
-
-func run(args []string, out, stderr io.Writer) error {
-	mode, o, err := parse(args, stderr)
+func runUpdate(ctx context.Context, args []string, out, stderr io.Writer) error {
+	mode, o, err := parseUpdate(args, stderr)
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, o.timeout)
 	defer cancel()
 	credential := (installer.CredentialDetector{}).Detect()
 	if credential.Token == "" {
-		fmt.Fprintf(stderr, "Set FLY_API_TOKEN to a Sprites management token for %s. For example, using Fly's CLI to create the token:\n  export FLY_API_TOKEN=\"$(fly tokens create sprites --org %s --name mylca-updater)\"\n", o.org, o.org)
+		fmt.Fprintf(stderr, "Set FLY_API_TOKEN to a Sprites management token for %s. For example, using Fly's CLI to create the token:\n  export FLY_API_TOKEN=\"$(fly tokens create sprites --org %s --name mylca)\"\n", o.org, o.org)
 		return errors.New("FLY_API_TOKEN is required")
 	}
 	// Use the rollout context for streaming operations; a checkpoint can take
@@ -136,7 +127,7 @@ func run(args []string, out, stderr io.Writer) error {
 	}
 	u := updater{o: o, fly: flyTarget{sdkSprites{client.SpritesForOrg(o.org)}}, out: out}
 	if (mode == "orchestrator" || mode == "worker") && o.binary == "" {
-		dir, err := os.MkdirTemp("", "mylca-updater-")
+		dir, err := os.MkdirTemp("", "mylca-")
 		if err != nil {
 			return err
 		}

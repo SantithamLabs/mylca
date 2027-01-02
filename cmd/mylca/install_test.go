@@ -34,7 +34,7 @@ func TestRunRespectsNoOpenAndExitsOnCancel(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, []string{"--port", "0", "--no-open"}, cliDeps{
+		done <- runInstall(ctx, []string{"--port", "0", "--no-open"}, cliDeps{
 			stdout: &stdout,
 			logger: log.New(&bytes.Buffer{}, "", 0),
 			openURL: func(string) error {
@@ -54,7 +54,7 @@ func TestRunRespectsNoOpenAndExitsOnCancel(t *testing.T) {
 	cancel()
 
 	if err := <-done; err != nil {
-		t.Fatalf("run returned error: %v", err)
+		t.Fatalf("runInstall returned error: %v", err)
 	}
 	if opened {
 		t.Fatalf("expected --no-open to suppress browser launch")
@@ -71,7 +71,7 @@ func TestRunOpensBrowserByDefault(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, []string{"--port", "0"}, cliDeps{
+		done <- runInstall(ctx, []string{"--port", "0"}, cliDeps{
 			stdout: &stdout,
 			logger: log.New(&bytes.Buffer{}, "", 0),
 			openURL: func(u string) error {
@@ -92,7 +92,7 @@ func TestRunOpensBrowserByDefault(t *testing.T) {
 	cancel()
 
 	if err := <-done; err != nil {
-		t.Fatalf("run returned error: %v", err)
+		t.Fatalf("runInstall returned error: %v", err)
 	}
 }
 
@@ -103,7 +103,7 @@ func TestRunPrintsTokenHintOnlyWhenFlyAPITokenUnset(t *testing.T) {
 		var stdout syncBuffer
 		done := make(chan error, 1)
 		go func() {
-			done <- run(ctx, []string{"--port", "0", "--no-open"}, cliDeps{
+			done <- runInstall(ctx, []string{"--port", "0", "--no-open"}, cliDeps{
 				stdout: &stdout,
 				logger: log.New(&bytes.Buffer{}, "", 0),
 				lookupEnv: func(k string) (string, bool) {
@@ -124,7 +124,7 @@ func TestRunPrintsTokenHintOnlyWhenFlyAPITokenUnset(t *testing.T) {
 		}
 		cancel()
 		if err := <-done; err != nil {
-			t.Fatalf("run returned error: %v", err)
+			t.Fatalf("runInstall returned error: %v", err)
 		}
 		return stdout.String()
 	}

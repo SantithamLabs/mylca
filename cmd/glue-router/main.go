@@ -5,6 +5,7 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/dkh/mylca/internal/billing"
@@ -24,6 +25,12 @@ func main() {
 }
 
 func run() error {
+	// dbdump reads the state database for operators; it needs no configuration
+	// and must not start the router.
+	if len(os.Args) > 1 && os.Args[1] == "dbdump" {
+		return runDBDump(context.Background(), os.Args[2:], os.Stdout)
+	}
+
 	sweepOnce := flag.Bool("sweep-once", false, "run one recovery, inbox drain and admission pass then exit")
 	flag.Parse()
 

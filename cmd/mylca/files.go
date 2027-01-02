@@ -18,7 +18,7 @@ const readConfigFile = `set -eu
 cat -- "$1"`
 
 func (f flyTarget) readConfig(ctx context.Context, sprite, file string) ([]byte, error) {
-	out, err := f.exec(ctx, sprite, nil, "/bin/sh", "-c", readConfigFile, "mylca-updater", file)
+	out, err := f.exec(ctx, sprite, nil, "/bin/sh", "-c", readConfigFile, "mylca", file)
 	var exit *spritesdk.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 44 {
 		return nil, fs.ErrNotExist
@@ -31,7 +31,7 @@ p=$1
 mode=$2
 if [ -L "$p" ] || [ -d "$p" ]; then exit 1; fi
 umask 077
-tmp=$(mktemp "$p.mylca-updater.XXXXXX")
+tmp=$(mktemp "$p.mylca.XXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 cat > "$tmp"
 printf '%s  %s\n' "$3" "$tmp" | sha256sum --check --status
@@ -39,7 +39,7 @@ chmod "$mode" "$tmp"
 mv -f -- "$tmp" "$p"`
 
 func (f flyTarget) writeConfig(ctx context.Context, sprite, file string, data []byte, root bool, mode string) error {
-	args := []string{"/bin/sh", "-c", writeConfigFile, "mylca-updater", file, mode, fmt.Sprintf("%x", sha256.Sum256(data))}
+	args := []string{"/bin/sh", "-c", writeConfigFile, "mylca", file, mode, fmt.Sprintf("%x", sha256.Sum256(data))}
 	if root {
 		args = append([]string{"sudo", "-n", "--"}, args...)
 	}
