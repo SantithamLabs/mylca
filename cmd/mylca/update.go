@@ -138,9 +138,9 @@ done
 [ ! -e /root/.git-credentials ] && [ ! -e /home/sprite/.git-credentials ]`
 
 func (u *updater) workerTemplate(ctx context.Context, router service) (string, error) {
-	template, previous := router.env[templateKey], router.env[checkpointKey]
-	if !slug.MatchString(template) || !slug.MatchString(previous) || template == u.o.router {
-		return "", errors.New("router is missing a valid Worker template or checkpoint")
+	template := router.env[templateKey]
+	if !slug.MatchString(template) || template == u.o.router {
+		return "", errors.New("router is missing a valid Worker template name")
 	}
 	if u.o.template != "" && template != u.o.template {
 		return "", fmt.Errorf("router uses template %q, not --template %q", template, u.o.template)
@@ -155,6 +155,9 @@ func (u *updater) templateService(ctx context.Context, router service) (string, 
 	template, err := u.workerTemplate(ctx, router)
 	if err != nil {
 		return "", service{}, err
+	}
+	if !slug.MatchString(router.env[checkpointKey]) {
+		return "", service{}, errors.New("router is missing a valid Worker template checkpoint")
 	}
 	worker, err := u.fly.service(ctx, template, u.o.workerService, workerProgram)
 	return template, worker, err

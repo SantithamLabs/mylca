@@ -255,7 +255,7 @@ Use a separate management token that can mint and revoke children; do not add na
 
 If activation fails, the updater attempts to restore the prior configuration and revoke the unused replacements. If revocation fails after activation, the replacements stay active and the error lists the old token IDs to revoke manually. The command refuses to revoke a deployed root token because that could disable other credentials; migrate such deployments to scoped child tokens before using this command.
 
-Rotation does not modify the database or rebuild binaries. Use `--orchestrator` and `--router-service` for nondefault names; `--template` can assert the configured Worker template.
+Rotation requires the configured Worker template name, but does not require an existing Worker checkpoint or create a new one. It does not modify the database or rebuild binaries. Use `--orchestrator` and `--router-service` for nondefault names; `--template` can assert the configured Worker template.
 
 ## Inspect an existing installation
 

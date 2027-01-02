@@ -551,6 +551,45 @@ func TestRotateCredentials(t *testing.T) {
 	}
 }
 
+func TestUpdateWithoutValidWorkerCheckpoint(t *testing.T) {
+	for _, checkpoint := range []struct{ name, value string }{{"missing", ""}, {"invalid", "not/a/checkpoint"}} {
+		t.Run(checkpoint.name, func(t *testing.T) {
+			for _, mode := range []string{"credentials", "worker", "worker-config"} {
+				t.Run(mode, func(t *testing.T) {
+					u, f, _ := newFixture(t)
+					if checkpoint.value == "" {
+						delete(f.env, checkpointKey)
+					} else {
+						f.env[checkpointKey] = checkpoint.value
+					}
+					if mode == "worker-config" {
+						u.o.models = localFile(t, "models.yaml", testCatalog)
+					}
+					err := u.update(t.Context(), mode)
+					if mode != "credentials" {
+						if err == nil || !strings.Contains(err.Error(), "valid Worker template checkpoint") ||
+							len(f.installed) != 0 || len(f.coldStops) != 0 {
+							t.Fatalf("Worker update did not reject the checkpoint before modifying the template: %v", err)
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					sweep := f.sweepConfig()
+					if f.env[sprites.ControlTokenEnv] != newControlToken || f.env[sprites.WorkerReadTokenEnv] != newWorkerToken ||
+						sweep[sprites.ControlTokenEnv] != newControlToken || sweep[sprites.WorkerReadTokenEnv] != newWorkerToken {
+						t.Fatal("rotation did not activate both credentials in both configurations")
+					}
+					if value, present := f.env[checkpointKey]; value != checkpoint.value || present != (checkpoint.value != "") {
+						t.Fatal("rotation changed the router checkpoint")
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestUpdateCLI(t *testing.T) {
 	t.Setenv("MYLCA_ORG", "")
 	for _, args := range [][]string{
