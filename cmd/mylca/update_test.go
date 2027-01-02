@@ -40,7 +40,11 @@ type flyFixture struct {
 	installed, restored, registered, restarts, coldStops []string
 	failProbeFor, failActivationFor                      string
 	failInventory                                        bool
-	failMint, failCredentialActivation                   bool
+	failMint, emptyMint                                  string
+	cancelMint                                           context.CancelFunc
+	failCredentialActivation                             bool
+	failRevoke                                           string
+	revoked                                              []string
 }
 
 func localFile(t *testing.T, name, data string) string {
@@ -108,14 +112,16 @@ const (
 	oldWorkerToken  = "fixture-old-worker"
 	newControlToken = "fixture-new-control"
 	newWorkerToken  = "fixture-new-worker"
+	newControlID    = "child-control-id"
+	newWorkerID     = "child-worker-id"
 )
 
-func (f *flyFixture) mintToken(_ context.Context, env string, params spritesdk.TokenCreateParams) (string, error) {
+func (f *flyFixture) mintToken(ctx context.Context, env string, params spritesdk.TokenCreateParams) (*spritesdk.CreatedToken, error) {
 	actions, _ := params.Sprites.Get()
 	ttl, _ := params.TTL.Get()
 	prefix, _ := params.NamePrefix.Get()
 	want := spritesdk.TokenSprites{"*": {spritesdk.TokenActionRead}}
-	token := newWorkerToken
+	token := spritesdk.CreatedToken{ID: newWorkerID, Token: newWorkerToken}
 	switch env {
 	case sprites.ControlTokenEnv:
 		want = spritesdk.TokenSprites{
@@ -123,7 +129,7 @@ func (f *flyFixture) mintToken(_ context.Context, env string, params spritesdk.T
 			testTemplate: {spritesdk.TokenActionRead, spritesdk.TokenActionFork},
 			"*":          {spritesdk.TokenActionCreate},
 		}
-		token = newControlToken
+		token = spritesdk.CreatedToken{ID: newControlID, Token: newControlToken}
 		if prefix != "" {
 			f.t.Fatal("fork credential cannot have a Worker name restriction")
 		}
@@ -131,8 +137,9 @@ func (f *flyFixture) mintToken(_ context.Context, env string, params spritesdk.T
 		if prefix != "wk-" {
 			f.t.Fatal("Worker credential must be restricted to the Worker prefix")
 		}
-		if f.failMint {
-			return "", errors.New("Worker token mint failed")
+		if f.cancelMint != nil {
+			f.cancelMint()
+			return nil, ctx.Err()
 		}
 	default:
 		f.t.Fatalf("unexpected credential: %s", env)
@@ -140,7 +147,24 @@ func (f *flyFixture) mintToken(_ context.Context, env string, params spritesdk.T
 	if ttl != 30*24*3600 || !maps.EqualFunc(actions, want, slices.Equal[[]spritesdk.TokenAction]) {
 		f.t.Fatalf("unexpected lifetime or scope for %s", env)
 	}
-	return token, nil
+	if env == f.failMint {
+		return nil, fmt.Errorf("mint %s failed", env)
+	}
+	if env == f.emptyMint {
+		token.Token = ""
+	}
+	return &token, nil
+}
+
+func (f *flyFixture) revokeToken(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.revoked = append(f.revoked, id)
+	if id == f.failRevoke {
+		return fmt.Errorf("revoke %s failed", id)
+	}
+	return nil
 }
 
 func (f *flyFixture) serviceAction(_ context.Context, sprite, action, name string) error {
@@ -418,16 +442,27 @@ func TestOrchestratorConfigCreatesMissingSweepFile(t *testing.T) {
 
 func TestRotateCredentials(t *testing.T) {
 	for _, scenario := range []struct {
-		name, wantError          string
-		failMint, failActivation bool
+		name, wantError, failMint, emptyMint, failRevoke string
+		failActivation, cancelMint                       bool
+		wantRevoked                                      []string
 	}{
 		{name: "success"},
-		{name: "second mint fails", wantError: "Worker token mint failed", failMint: true},
-		{name: "activation fails", wantError: "restored prior router and sweeper settings", failActivation: true},
+		{name: "first mint fails", wantError: "mint " + sprites.ControlTokenEnv + " failed", failMint: sprites.ControlTokenEnv},
+		{name: "second mint fails", wantError: "mint " + sprites.WorkerReadTokenEnv + " failed", failMint: sprites.WorkerReadTokenEnv, wantRevoked: []string{newControlID}},
+		{name: "second mint returns an ID but no secret", wantError: "Fly returned an empty value", emptyMint: sprites.WorkerReadTokenEnv, wantRevoked: []string{newControlID, newWorkerID}},
+		{name: "second mint canceled", wantError: "context canceled", cancelMint: true, wantRevoked: []string{newControlID}},
+		{name: "activation fails", wantError: "restored prior router and sweeper settings", failActivation: true, wantRevoked: []string{newControlID, newWorkerID}},
+		{name: "revoking control fails", wantError: "restored prior router and sweeper settings", failActivation: true, failRevoke: newControlID, wantRevoked: []string{newControlID, newWorkerID}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			u, f, out := newFixture(t)
-			f.failMint, f.failCredentialActivation = scenario.failMint, scenario.failActivation
+			f.failMint, f.emptyMint, f.failRevoke = scenario.failMint, scenario.emptyMint, scenario.failRevoke
+			f.failCredentialActivation = scenario.failActivation
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if scenario.cancelMint {
+				f.cancelMint = cancel
+			}
 			f.env[sprites.ControlTokenEnv], f.env[sprites.WorkerReadTokenEnv] = oldControlToken, oldWorkerToken
 			sweep := f.sweepConfig()
 			sweep[sprites.ControlTokenEnv], sweep[sprites.WorkerReadTokenEnv] = oldControlToken, oldWorkerToken
@@ -435,7 +470,10 @@ func TestRotateCredentials(t *testing.T) {
 			f.files[config.DefaultSweepConfigPath] = previousSweep
 			previousEnv := maps.Clone(f.env)
 
-			err := u.update(t.Context(), "credentials")
+			err := u.update(ctx, "credentials")
+			if !slices.Equal(f.revoked, scenario.wantRevoked) {
+				t.Fatalf("revoked %v, want %v", f.revoked, scenario.wantRevoked)
+			}
 			for _, token := range []string{oldControlToken, oldWorkerToken, newControlToken, newWorkerToken} {
 				if strings.Contains(out.String(), token) || err != nil && strings.Contains(err.Error(), token) {
 					t.Fatal("credential disclosed in output")
@@ -444,6 +482,9 @@ func TestRotateCredentials(t *testing.T) {
 			if scenario.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), scenario.wantError) {
 					t.Fatalf("wanted %q, got %v", scenario.wantError, err)
+				}
+				if scenario.failRevoke != "" && !strings.Contains(err.Error(), "revoke "+scenario.failRevoke+" failed") {
+					t.Fatalf("missing revocation failure: %v", err)
 				}
 				if !maps.Equal(f.env, previousEnv) || !bytes.Equal(f.files[config.DefaultSweepConfigPath], previousSweep) {
 					t.Fatal("failed rotation changed deployed configuration")

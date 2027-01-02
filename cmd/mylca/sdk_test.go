@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/dkh/mylca/internal/installer"
+	spritesdk "github.com/superfly/sprites-go/v2"
 )
 
 func TestSpritesSDKConfigurationAndCheckpoint(t *testing.T) {
@@ -74,5 +75,37 @@ func TestSpritesSDKConfigurationAndCheckpoint(t *testing.T) {
 	}
 	if requests.Load() != 4 {
 		t.Fatalf("SDK performed %d requests", requests.Load())
+	}
+}
+
+func TestSpritesSDKRevokeMintedChild(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-token" || r.Header.Get("Fly-Organization") != "test-org" {
+			t.Error("token request lost management authentication or organization")
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/tokens":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"id":%q,"token":%q}`, newControlID, newControlToken)
+		case "DELETE /v1/tokens/" + newControlID:
+			http.Error(w, newControlToken, http.StatusForbidden)
+		default:
+			t.Errorf("unexpected token request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	fly, err := installer.NewFlyClient(installer.FlyClientOptions{Token: "FlyV1 test-token", SpritesBaseURL: server.URL, HTTPClient: server.Client(), DisableSpritesTokenMinting: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := sdkSprites{fly.SpritesForOrg("test-org")}
+	token, err := s.mintToken(t.Context(), "test", spritesdk.TokenCreateParams{TTL: spritesdk.Some(int64(3600))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.revokeToken(t.Context(), token.ID)
+	if err == nil || !strings.Contains(err.Error(), newControlID) || !strings.Contains(err.Error(), "HTTP 403") || strings.Contains(err.Error(), newControlToken) {
+		t.Fatal("revocation failure must identify the child without exposing credentials")
 	}
 }

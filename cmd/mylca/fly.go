@@ -23,7 +23,8 @@ type spriteAPI interface {
 	requireRole(ctx context.Context, sprite, role string) error
 	service(ctx context.Context, sprite, name, program string) (service, error)
 	setEnv(ctx context.Context, sprite, name string, original service, env map[string]string) error
-	mintToken(ctx context.Context, env string, params spritesdk.TokenCreateParams) (string, error)
+	mintToken(ctx context.Context, env string, params spritesdk.TokenCreateParams) (*spritesdk.CreatedToken, error)
+	revokeToken(ctx context.Context, id string) error
 	start(ctx context.Context, sprite string) error
 	coldStop(ctx context.Context, sprite string) error
 	serviceAction(ctx context.Context, sprite, verb, name string) error
@@ -130,15 +131,16 @@ func (s sdkSprites) setEnv(ctx context.Context, sprite, name string, original se
 	return flyError(ctx, "update service "+sprite+"/"+name, drain(st, err))
 }
 
-func (s sdkSprites) mintToken(ctx context.Context, env string, params spritesdk.TokenCreateParams) (string, error) {
+func (s sdkSprites) mintToken(ctx context.Context, env string, params spritesdk.TokenCreateParams) (*spritesdk.CreatedToken, error) {
 	token, err := s.client.Tokens.Create(ctx, params, spritesdk.WithMaxRetries(0))
 	if err != nil {
-		return "", fmt.Errorf("%w; rotation requires a Sprites management token that can mint child tokens", flyError(ctx, "mint "+env, err))
+		return nil, fmt.Errorf("%w; rotation requires a Sprites management token that can mint child tokens", flyError(ctx, "mint "+env, err))
 	}
-	if token.Token == "" {
-		return "", fmt.Errorf("Fly returned an empty value for %s", env)
-	}
-	return token.Token, nil
+	return token, nil
+}
+
+func (s sdkSprites) revokeToken(ctx context.Context, id string) error {
+	return flyError(ctx, fmt.Sprintf("revoke newly minted token %q", id), s.client.Tokens.Revoke(ctx, id))
 }
 
 func drain[T any](st *spritesdk.Stream[T], err error) error {

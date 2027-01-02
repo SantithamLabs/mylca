@@ -68,18 +68,45 @@ func (u *updater) updateTuning(ctx context.Context, router service) error {
 	return nil
 }
 
-func (u *updater) rotateCredentials(ctx context.Context, router service) error {
+func (u *updater) rotateCredentials(ctx context.Context, router service) (err error) {
 	template, err := u.workerTemplate(ctx, router)
 	if err != nil {
 		return err
 	}
-	patch := make(map[string]string, 2)
-	for _, spec := range sprites.OrchestratorTokenSpecs(u.o.router, template) {
+	specs := sprites.OrchestratorTokenSpecs(u.o.router, template)
+	patch := make(map[string]string, len(specs))
+	var ids [len(specs)]string
+	defer func() {
+		if err == nil {
+			return
+		}
+		// Configuration rollback, if needed, has already run. Attempt every
+		// revocation even if the update was canceled or a revocation fails.
+		for _, id := range ids {
+			if id == "" {
+				continue
+			}
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			revokeErr := u.fly.revokeToken(cleanup, id)
+			cancel()
+			if revokeErr != nil {
+				err = errors.Join(err, revokeErr)
+			}
+		}
+	}()
+	for i, spec := range specs {
 		token, err := u.fly.mintToken(ctx, spec.Env, spec.Params)
 		if err != nil {
 			return err
 		}
-		patch[spec.Env] = token
+		ids[i] = token.ID
+		if token.ID == "" {
+			return fmt.Errorf("Fly returned no revocation ID for %s; the new token could not be tracked", spec.Env)
+		}
+		if token.Token == "" {
+			return fmt.Errorf("Fly returned an empty value for %s", spec.Env)
+		}
+		patch[spec.Env] = token.Token
 	}
 	if err := u.changeRouterConfig(ctx, router, patch); err != nil {
 		return err
