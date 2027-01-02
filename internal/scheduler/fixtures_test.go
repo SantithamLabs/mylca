@@ -1,3 +1,5 @@
+//go:build integration
+
 package scheduler
 
 import "github.com/dkh/mylca/internal/github"

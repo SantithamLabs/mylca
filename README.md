@@ -58,14 +58,14 @@ A failed required Actions job can queue one repair per head. The Worker checks f
 Run the local scenario with simulated Actions, billing and Worker responses using
 
 ```sh
-go test -v ./internal/scheduler -run '^TestE2ECIRepairAcrossReplacement$'
+go test -tags=integration -v ./internal/scheduler -run '^TestE2ECIRepairAcrossReplacement$'
 ```
 
-The scenario covers a completion before PR linkage, duplicate and late events, changed requirements, a router restart, a replacement Worker, the pause limit and a passing rerun. Run `go test ./...` for the complete local suite, including Git publication and recovery after a lost comment response.
+The scenario covers a completion before PR linkage, duplicate and late events, changed requirements, a router restart, a replacement Worker, the pause limit and a passing rerun. Run `go test -tags=integration ./...` for the complete local suite, including Git publication and recovery after a lost comment response.
 
 ## Verify webhook recovery and latency
 
-Run `go test ./...` for unit tests. Add the `integration` build tag to include the SQLite, scheduler and webhook integration tests and enable the warm benchmark. These tests use temporary databases and local fixtures without live credentials.
+Run `go test ./...` for unit tests. They do not use file or network I/O; in-memory SQLite and in-process HTTP fakes are allowed. Add the `integration` build tag to also run tests that use disk, local subprocesses or network fixtures, and to enable the warm benchmark. The local suite requires no live credentials.
 
 ```sh
 devenv shell -- go test -tags=integration ./...
@@ -86,30 +86,29 @@ The benchmark warms the connection with one accepted assignment, then times 100 
 
 ## Verify Worker sidecar lifecycle
 
-The `worker-sidecar` test suite runs with plain `go test ./...` using temporary on-disk workspaces, a controlled clock and local HTTP substitutes for the orchestrator callback, Sprites gateway, `sprite-env keep-awake`, GitHub and OpenHands—no live credentials or Sprite are required.
+The `worker-sidecar` test suite uses the `integration` build tag for tests that use temporary on-disk workspaces, a controlled clock and local HTTP substitutes for the orchestrator callback, Sprites gateway, `sprite-env keep-awake`, GitHub and OpenHands—no live credentials or Sprite are required.
 
 ```sh
-devenv shell -- go test ./...
-devenv shell -- go test -race -v ./cmd/worker-sidecar
+devenv shell -- go test -tags=integration -race -v ./cmd/worker-sidecar
 ```
 
 Reproduce each lifecycle failure scenario directly:
 
 - **Lost acceptance response and retry across restart** (original deadline preserved, one prompt, one publication, duplicate POSTs progress `202` -> `200` -> `410`):
   ```sh
-  go test -race -v -run '^TestLifecycleLostResponseRetryAcrossRestartAndProgression$' ./cmd/worker-sidecar
+  go test -tags=integration -race -v -run '^TestLifecycleLostResponseRetryAcrossRestartAndProgression$' ./cmd/worker-sidecar
   ```
 - **Restart near deadline with stuck tool and unresponsive Agent Server** (HTTP `/interrupt`, fallback server shutdown, blocked workspace reuse while exit is uncertain, resuming the saved conversation only after recovery):
   ```sh
-  go test -race -v -run '^TestLifecycleRestartNearDeadlineFallbackShutdownAndConversationResume$' ./cmd/worker-sidecar
+  go test -tags=integration -race -v -run '^TestLifecycleRestartNearDeadlineFallbackShutdownAndConversationResume$' ./cmd/worker-sidecar
   ```
 - **Interrupted result publication, failed notifications, grace expiry and restart** (orphaned `.tmp-*` cleanup, 1 initial + 3 backoff callback retries all failing, lease release at 2m grace expiry, result retrieval after restart without rerunning):
   ```sh
-  go test -race -v -run '^TestLifecycleInterruptedPublicationFailedNotificationsGraceExpiryAndRestart$' ./cmd/worker-sidecar
+  go test -tags=integration -race -v -run '^TestLifecycleInterruptedPublicationFailedNotificationsGraceExpiryAndRestart$' ./cmd/worker-sidecar
   ```
 - **Subsequent turn with delayed acknowledgement for a prior turn** (Turn 2 starts once Turn 1's output is durable; late `DELETE` for Turn 1 leaves Turn 2's files and keep-awake lease intact):
   ```sh
-  go test -race -v -run '^TestLifecycleSubsequentTurnAndDelayedAckIsolation$' ./cmd/worker-sidecar
+  go test -tags=integration -race -v -run '^TestLifecycleSubsequentTurnAndDelayedAckIsolation$' ./cmd/worker-sidecar
   ```
 
 ## Timing and limit overrides
@@ -130,10 +129,10 @@ Omit an override to use its default. Integer settings take positive base-10 valu
 
 ## Verify Worker Git and GitHub publication
 
-Run `go test ./...` with Git and its `git-http-backend` installed. For just the Worker publication scenarios, run the following command.
+Run `go test -tags=integration ./...` with Git and its `git-http-backend` installed. For just the Worker publication scenarios, run the following command.
 
 ```sh
-go test -v -run '^TestWorker(Git|Revoked|Rejected)' ./cmd/worker-sidecar
+go test -tags=integration -v -run '^TestWorker(Git|Revoked|Rejected)' ./cmd/worker-sidecar
 ```
 
 The tests use divergent local repositories, a Smart HTTP gateway and a simulated GitHub OAuth connection. They drop successful write responses, reload the saved turn and check the resulting refs, PR, review and comment IDs. No GitHub account or Sprite is required.
@@ -164,10 +163,10 @@ Devenv supplies Python 3.13 and uv. The project locks Agent Server, SDK and tool
 
 ```sh
 devenv shell -- uv sync --frozen
-devenv shell -- env MYLCA_TEST_AGENT_SERVER=1 go test -v ./internal/openhands
+devenv shell -- env MYLCA_TEST_AGENT_SERVER=1 go test -tags=integration -v ./internal/openhands
 ```
 
-The standard `devenv shell -- go test ./...` suite uses local fixtures and requires no provider credentials or Python package downloads. The Worker launches the pinned executable from `MYLCA_AGENT_SERVER` (set by devenv) or `agent-server` on the template's PATH. The server binds to loopback on port 8000. Its conversation files and logs live under `/workspace/.context`.
+Without `MYLCA_TEST_AGENT_SERVER=1`, the `devenv shell -- go test -tags=integration ./...` suite uses local fixtures and requires no provider credentials or Python package downloads. The Worker launches the pinned executable from `MYLCA_AGENT_SERVER` (set by devenv) or `agent-server` on the template's PATH. The server binds to loopback on port 8000. Its conversation files and logs live under `/workspace/.context`.
 
 Run `devenv test` for the complete suite. It syncs the frozen environment and runs Go tests with the race detector, integration tag and real Agent Server checks. Local streaming fixtures exercise both OpenAI-compatible and Gemini requests, terminal tool calls, model switching and restart. The tests do not require live provider connections.
 
